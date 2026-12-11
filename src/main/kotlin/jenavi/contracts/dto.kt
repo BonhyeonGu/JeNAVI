@@ -10,7 +10,8 @@ data class ApiResponse<out T>(
 // 요청 DTO
 data class SparqlRequest(
     val query: String,
-    val graphFormat: String? = null  // "TURTLE" | "NTRIPLES" | "JSONLD" | "RDFXML"
+    val graphFormat: String? = null,  // "TURTLE" | "NTRIPLES" | "JSONLD" | "RDFXML"
+    val target: String = "ontology"
 )
 
 // 결과 DTO

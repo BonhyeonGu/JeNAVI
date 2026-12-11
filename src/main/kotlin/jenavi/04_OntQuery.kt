@@ -10,12 +10,20 @@ import org.slf4j.LoggerFactory
 import org.apache.jena.query.QueryFactory
 import org.apache.jena.query.QueryExecutionFactory
 import org.apache.jena.query.Dataset
+import org.apache.jena.query.ARQ
+import org.apache.jena.query.Query
+import org.apache.jena.query.QueryExecution
+import org.apache.jena.query.QueryCancelledException
+import org.apache.jena.query.QueryParseException
+import org.apache.jena.query.QuerySolution
 import org.apache.jena.rdf.model.Model
+import org.apache.jena.rdf.model.ModelFactory
 import org.apache.jena.system.Txn
 import org.apache.jena.tdb2.TDB2Factory
 import org.apache.jena.update.UpdateAction
 import org.apache.jena.update.UpdateFactory
 import org.apache.jena.update.UpdateRequest
+import java.util.concurrent.TimeUnit
 //--------------------------------------------------------------------
 
 class OntQuery(
@@ -44,6 +52,59 @@ class OntQuery(
         } else {
             // ✅ in-memory: 반드시 Ontology.readTx/writeTx 아래에서만 실행
             runSparqlOnInMemoryWithOntologyLock(queryStr)
+        }
+    }
+
+    internal fun isReadQuery(queryStr: String): Boolean = try {
+        QueryFactory.create(queryStr)
+        true
+    } catch (_: QueryParseException) {
+        false
+    }
+
+    /** The caller holds the dataset's read transaction for the complete result. */
+    internal fun runArchiveSparql(queryStr: String, dataset: Dataset): TimedResult {
+        val start = System.nanoTime()
+        return readSparql(queryStr, dataset) { query, execution ->
+            val result = when {
+                query.isSelectType -> {
+                    val results = execution.execSelect()
+                    val vars = results.resultVars
+                    val rows = mutableListOf<List<String>>()
+                    while (results.hasNext()) {
+                        require(rows.size < 10000) { "Query result exceeds 10000 rows. Use LIMIT and OFFSET to retrieve further pages." }
+                        val row = results.nextSolution()
+                        rows += vars.map { name ->
+                            val node = row.get(name)
+                            when {
+                                node == null -> "null"
+                                node.isLiteral -> node.asLiteral().lexicalForm
+                                node.isURIResource -> node.asResource().uri
+                                else -> node.toString()
+                            }
+                        }
+                    }
+                    QueryResult.Table(vars, rows)
+                }
+                query.isAskType -> QueryResult.Bool(execution.execAsk())
+                query.isConstructType || query.isDescribeType -> {
+                    val triples = if (query.isConstructType) execution.execConstructTriples() else execution.execDescribeTriples()
+                    val model = ModelFactory.createDefaultModel()
+                    try {
+                        var count = 0
+                        while (triples.hasNext()) {
+                            require(count++ < 10000) { "Query result exceeds 10000 triples. Narrow the query or use LIMIT and OFFSET." }
+                            model.graph.add(triples.next())
+                        }
+                        QueryResult.Graph(model)
+                    } catch (error: Exception) {
+                        model.close()
+                        throw error
+                    }
+                }
+                else -> throw IllegalArgumentException("Supported read queries are SELECT, ASK, CONSTRUCT and DESCRIBE.")
+            }
+            TimedResult(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start), result)
         }
     }
 
@@ -355,5 +416,21 @@ class OntQuery(
         UpdateAction.execute(updateRequest, model)
         val end = System.currentTimeMillis()
         return TimedResult(end - start, QueryResult.UpdateAck)
+    }
+}
+
+/** Execute a read on the caller's active dataset transaction. */
+internal fun <T> readSparql(queryText: String, dataset: Dataset, initialBinding: QuerySolution? = null,
+                            block: (Query, QueryExecution) -> T): T {
+    val query = try { QueryFactory.create(queryText) }
+        catch (error: QueryParseException) { throw IllegalArgumentException("A valid read-only SPARQL query is required.", error) }
+    require(!query.hasDatasetDescription()) { "Use GRAPH to query the stored dataset graphs." }
+    try {
+        val builder = QueryExecution.dataset(dataset).query(query).set(ARQ.httpServiceAllowed, false)
+            .timeout(30, TimeUnit.SECONDS)
+        if (initialBinding != null) builder.initialBinding(initialBinding)
+        return builder.build().use { block(query, it) }
+    } catch (error: QueryCancelledException) {
+        throw IllegalArgumentException("Query exceeded 30 seconds. Narrow its filters or retrieve smaller pages.", error)
     }
 }

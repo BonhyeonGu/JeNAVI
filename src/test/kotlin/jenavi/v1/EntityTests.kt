@@ -1,0 +1,120 @@
+package jenavi.v1
+
+import jenavi.Ontology
+import jenavi.city.CityRepository
+import jenavi.city.CityService
+import org.apache.jena.ontology.OntModelSpec
+import org.apache.jena.rdf.model.ModelFactory
+import org.apache.jena.vocabulary.RDF
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
+import org.springframework.test.web.servlet.setup.MockMvcBuilders
+
+class EntityTests {
+    private val sta = "https://paper.9bon.org/ontologies/sensorthings/2.0#"
+    private val link = "https://paper.9bon.org/ontologies/citylink/1.0#"
+
+    @Test
+    fun `space search returns canonical city identity with building context`() {
+        val model = ModelFactory.createOntologyModel(OntModelSpec.OWL_MEM)
+        try {
+            val indoor = CityRepository.IGML
+            val roomUri = "https://example.org/101dong_pre#room"
+            fun r(id: String) = model.createResource("https://example.org/indoor/101dong/$id")
+            fun p(name: String) = model.createProperty(indoor + name)
+            r("features").addProperty(RDF.type, model.createResource(indoor + "IndoorFeatures"))
+                .addProperty(p("name"), "101dong").addProperty(p("primalSpaceFeatures"), r("primal"))
+            r("primal").addProperty(p("cellSpaceMember"), r("room"))
+                .addProperty(p("cellSpaceMember"), r("derived"))
+            r("room").addProperty(RDF.type, model.createResource(indoor + "GeneralSpace"))
+                .addProperty(p("name"), "회의실").addProperty(p("externalReference"), r("reference"))
+            r("reference").addProperty(p("uri"), roomUri)
+            r("derived").addProperty(RDF.type, model.createResource(indoor + "TransitionSpace"))
+                .addProperty(p("name"), "[derived 15m2]")
+            model.createResource(roomUri).addProperty(RDF.type, model.createResource(
+                "https://dataset-dl.liris.cnrs.fr/rdf-owl-urban-data-ontologies/Ontologies/CityGML/2.0/building#Room"))
+            val ontology = Ontology(model)
+            val service = EntityService(ontology, CityService(CityRepository(ontology)))
+            val found = service.search(type = "space", q = "회의실", building = "101dong")
+            assertEquals(1, found.total)
+            assertEquals(roomUri, found.items.single().id)
+            assertEquals("101dong", found.items.single().building?.id)
+            assertEquals(roomUri, service.search(id = r("room").uri).items.single().id)
+            assertEquals(1, service.search(type = "space").total)
+            assertTrue(service.search(type = "space", building = "102dong").items.isEmpty())
+        } finally { model.close() }
+    }
+
+    @Test
+    fun `device preserves installation and observed target and supports both roles`() {
+        val model = ModelFactory.createOntologyModel(OntModelSpec.OWL_MEM)
+        try {
+            fun r(id: String) = model.createResource("urn:$id")
+            fun p(name: String) = model.createProperty(sta + name)
+            r("device").addProperty(RDF.type, model.createResource(sta + "Thing"))
+                .addProperty(p("name"), "Multi sensor")
+                .addProperty(model.createProperty(link + "locatedInCityObject"), r("installation"))
+            r("metric").addProperty(RDF.type, model.createResource(sta + "ObservedProperty"))
+                .addProperty(p("name"), "Temperature")
+            r("stream").addProperty(RDF.type, model.createResource(sta + "Datastream"))
+                .addProperty(p("thing"), r("device")).addProperty(p("observedProperty"), r("metric"))
+                .addProperty(p("proximateFeatureOfInterest"), r("feature"))
+            r("feature").addProperty(model.createProperty(link + "representsCityObject"), r("observed"))
+            r("capability").addProperty(RDF.type, model.createResource(sta + "TaskingCapability"))
+                .addProperty(p("thing"), r("device")).addProperty(p("actuator"), r("actuator"))
+                .addProperty(p("name"), "Power").addProperty(p("taskingParameters"), "{\"type\":\"DataRecord\"}")
+            val ontology = Ontology(model)
+            val repository = CityRepository(ontology)
+            val service = EntityService(ontology, CityService(repository))
+            val item = service.search(type = "sensor").items.single()
+            assertEquals(listOf("device", "sensor", "actuator"), item.kinds)
+            assertEquals("urn:installation", item.installedSpaces.single().id)
+            assertEquals("urn:observed", item.observedTargets.single().id)
+            assertEquals("urn:metric", item.streams.single().metrics.single().id)
+            assertEquals("urn:actuator", item.capabilities.single().actuator?.id)
+            assertTrue(item.missing.isEmpty())
+            assertEquals(item.id, service.search(type = "actuator").items.single().id)
+            assertEquals(item.id, service.search(type = "actuator", space = "urn:installation").items.single().id)
+            assertTrue(service.search(type = "actuator", space = "urn:observed").items.isEmpty())
+            assertEquals("urn:metric", service.search(q = "temperature", type = "metric").items.single().id)
+            assertEquals("urn:device", service.search(q = "MULTI SENSOR").items.single().id)
+            assertTrue(service.search(building = "unknown").items.isEmpty())
+
+            val http = MockMvcBuilders.standaloneSetup(EntityController(service)).build()
+            http.perform(get("/api/v1/entities").param("id", "urn:device"))
+                .andExpect(status().isOk)
+                .andExpect(jsonPath("$.items[0].installedSpaces[0].id").value("urn:installation"))
+                .andExpect(jsonPath("$.items[0].observedTargets[0].id").value("urn:observed"))
+        } finally { model.close() }
+    }
+
+    @Test
+    fun `unlinked sensors remain discoverable and pagination and bad inputs are explicit`() {
+        val model = ModelFactory.createOntologyModel(OntModelSpec.OWL_MEM)
+        try {
+            repeat(3) { i ->
+                val thing = model.createResource("urn:device:$i")
+                    .addProperty(RDF.type, model.createResource(sta + "Thing"))
+                    .addProperty(model.createProperty(sta + "name"), "Same name")
+                model.createResource("urn:stream:$i").addProperty(RDF.type, model.createResource(sta + "Datastream"))
+                    .addProperty(model.createProperty(sta + "thing"), thing)
+            }
+            val ontology = Ontology(model)
+            val repository = CityRepository(ontology)
+            val service = EntityService(ontology, CityService(repository))
+            val result = service.search(type = "sensor", q = "Same name", limit = 1, offset = 1)
+            assertEquals(3, result.total)
+            assertTrue(result.truncated)
+            assertEquals("urn:device:1", result.items.single().id)
+            assertEquals(listOf("installation_space", "observed_target_space"), result.items.single().missing)
+            assertTrue(service.search(id = "urn:unknown").items.isEmpty())
+            val http = MockMvcBuilders.standaloneSetup(EntityController(service)).build()
+            for ((name, value) in listOf("type" to "anything", "limit" to "0", "limit" to "101", "offset" to "-1", "q" to " ")) {
+                http.perform(get("/api/v1/entities").param(name, value)).andExpect(status().isBadRequest)
+            }
+        } finally { model.close() }
+    }
+}

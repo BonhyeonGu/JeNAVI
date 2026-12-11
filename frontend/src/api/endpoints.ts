@@ -22,11 +22,13 @@ export async function browseApi(body: BrowseRequest): Promise<ApiResponse<Browse
 
 // ---------- /api/query (POST) ----------
 /** 서버의 /api/query 응답을 string[][]로 어댑트 (기존 QueryView 유지) */
-export async function queryRun(query: string): Promise<ApiResponse<string[][]>> {
+export type QueryTarget = 'ontology' | 'archive';
+
+export async function queryRun(query: string, target: QueryTarget = 'ontology'): Promise<ApiResponse<string[][]>> {
   const r = await fetch(`${BASE}/query`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query }),
+    body: JSON.stringify({ query, target: target === 'archive' ? target : undefined }),
   });
   if (!r.ok) throw new Error(await r.text());
 

@@ -3,7 +3,6 @@ package jenavi.engine
 import jenavi.Ontology
 import jenavi.mqtt.ObservationEvent
 import org.apache.jena.datatypes.xsd.XSDDatatype
-import org.apache.jena.query.QueryExecutionFactory
 import org.apache.jena.rdf.model.Model
 import org.apache.jena.vocabulary.RDF
 import org.slf4j.LoggerFactory
@@ -53,18 +52,11 @@ class WindowedReasoningEngine(
     @Volatile private var lastMaterializeMs = 0L
     private var exec: ScheduledExecutorService? = null
 
-    // 라이브 집계 산출 방식: indexed(IndexPoint 유지값 읽기 O(k)) | naive(전 Result 스캔 O(W)).
-    // 공정한 벤치마크 비교는 /experiment 라우트에서 격리 실행(캐시/순서/유지비용 오염 배제).
-    @Volatile var aggMode = "indexed"
-    @Volatile private var computeUs = 0L
-    fun setMode(v: String) { aggMode = if (v == "naive") "naive" else "indexed" }
-
     fun isEnabled(): Boolean = enabled
 
     @Synchronized
     fun enable() {
         if (enabled) return
-        registry.seedExperimentDefaultsIfEmpty()
         enabled = true
         val e = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "windowed-engine-slide").apply { isDaemon = true } }
         e.scheduleAtFixedRate({ runCatching { slide() }.onFailure { logger.warn("slide failed: {}", it.message) } },
@@ -114,13 +106,7 @@ class WindowedReasoningEngine(
                 while (resident.isNotEmpty() && resident.first().tMs < cutoff) {
                     val ex = resident.removeFirst(); deleteObs(m, ex); ex.results.forEach { aggSub(ex.mds, it) }
                 }
-                if (aggMode == "naive") {
-                    lastAsOf = Instant.ofEpochMilli(now).toString()
-                    computeUs = timeUs { computeNaive(m) }        // O(W) 스캔
-                } else {
-                    materialize(m, now)
-                    computeUs = timeUs { computeIndexed() }        // O(k) 읽기
-                }
+                materialize(m, now)
             }
             lastMaterializeMs = System.currentTimeMillis() - t0
         }
@@ -204,32 +190,6 @@ class WindowedReasoningEngine(
         lastAsOf = asOf
     }
 
-    private inline fun timeUs(block: () -> Unit): Long { val s = System.nanoTime(); block(); return (System.nanoTime() - s) / 1000 }
-
-    /** IndexPoint 유지 집계를 읽어 2차 융합 산출 (O(k)). */
-    private fun computeIndexed(): Int =
-        agg.values.filter { it.count > 0 }.groupBy { Metadata(it.op, it.uom) }.size
-
-    /** IndexPoint 없이 전 Result를 스캔+group-by 하여 산출 (O(W)). */
-    private fun computeNaive(m: Model): Int {
-        val q = """
-            PREFIX sta: <$S>
-            PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
-            SELECT ?op ?uom (COUNT(?v) AS ?c) (SUM(xsd:double(?v)) AS ?s)
-            WHERE {
-              ?r a sta:Result ; sta:hasValue ?v ;
-                 sta:hasObservedProperty ?opr ; sta:hasUnitOfMeasurement ?ur .
-              ?opr sta:hasName ?op . ?ur sta:hasName ?uom .
-            } GROUP BY ?op ?uom
-        """.trimIndent()
-        var rows = 0
-        QueryExecutionFactory.create(q, m).use { qe ->
-            val rs = qe.execSelect()
-            while (rs.hasNext()) { rs.next(); rows++ }
-        }
-        return rows
-    }
-
     // ---- 모니터링 (2차 융합 뷰) ----
     data class IndexPointView(
         val label: String, val op: String, val uom: String,
@@ -240,7 +200,6 @@ class WindowedReasoningEngine(
         val enabled: Boolean, val windowSeconds: Long, val slideSeconds: Long,
         val indexPointCount: Int, val edgeCount: Int, val residentObs: Int, val asOf: String,
         val lastMaterializeMs: Long, val indexPoints: List<IndexPointView>,
-        val aggMode: String, val computeMs: Double,
     )
 
     fun snapshot(): EngineSnapshot = synchronized(lock) {
@@ -256,10 +215,8 @@ class WindowedReasoningEngine(
             enabled = enabled, windowSeconds = windowMs / 1000, slideSeconds = slideMs / 1000,
             indexPointCount = agg.count { it.value.count > 0 }, edgeCount = registry.size(),
             residentObs = resident.size, asOf = lastAsOf, lastMaterializeMs = lastMaterializeMs, indexPoints = views,
-            aggMode = aggMode, computeMs = round3(computeUs / 1000.0),
         )
     }
 
     private fun round2(v: Double): Double = Math.round(v * 100.0) / 100.0
-    private fun round3(v: Double): Double = Math.round(v * 1000.0) / 1000.0
 }

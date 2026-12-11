@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { queryRun } from '../api/endpoints'
+import type { QueryTarget } from '../api/endpoints'
 import type { ApiResponse } from '../api/types'
 
 type HistoryEntry = {
   timestamp: number
   query: string
+  target?: QueryTarget
   timeMs?: number | null
   data?: string[][]
   status?: string
@@ -16,6 +18,7 @@ const STORAGE_KEY = 'ont_query_history_v1'
 const q = ref(`PREFIX core: <https://dataset-dl.liris.cnrs.fr/rdf-owl-urban-data-ontologies/Ontologies/CityGML/2.0/core#>
 SELECT ?s ?p ?o WHERE { ?s ?p ?o } LIMIT 10`)
 const loading = ref(false)
+const target = ref<QueryTarget>('ontology')
 const res = ref<ApiResponse<string[][]> | null>(null)
 const err = ref<string | null>(null)
 const history = ref<HistoryEntry[]>([])
@@ -41,16 +44,19 @@ function summaryLine(text: string): string {
 
 async function run() {
   if (!q.value.trim()) return
+  const query = q.value
+  const queryTarget = target.value
   loading.value = true
   err.value = null
   res.value = null
   try {
-    const r = await queryRun(q.value)
+    const r = await queryRun(query, queryTarget)
     res.value = r
 
     const entry: HistoryEntry = {
       timestamp: Date.now(),
-      query: q.value,
+      query,
+      target: queryTarget,
       timeMs: r.timeMs,
       data: r.data ?? [],
       status: r.status,
@@ -81,6 +87,7 @@ function retryFrom(ts: number) {
   const entry = history.value.find(h => h.timestamp === ts)
   if (!entry) return
   q.value = entry.query
+  target.value = entry.target === 'archive' ? 'archive' : 'ontology'
 }
 
 onMounted(loadHistory)
@@ -100,6 +107,11 @@ onMounted(loadHistory)
       ></textarea>
 
       <div class="actions">
+        <label class="target-label" for="query-target">조회 대상</label>
+        <select id="query-target" v-model="target" class="target-select" :disabled="loading">
+          <option value="ontology">전체 온톨로지·관측</option>
+          <option value="archive">TDB2 관측 아카이브</option>
+        </select>
         <button class="btn" :disabled="loading" @click="run">
           {{ loading ? '실행중...' : '실행' }}
         </button>
@@ -153,6 +165,7 @@ onMounted(loadHistory)
           </div>
 
           <div class="meta row">
+            <span>{{ h.target === 'archive' ? 'TDB2 관측 아카이브' : '전체 온톨로지·관측' }}</span>
             <span class="ok" v-if="h.status">{{ h.status }}</span>
             <span v-if="h.timeMs !== null && h.timeMs !== undefined">Exec: {{ h.timeMs }} ms</span>
             <span v-if="h.data?.length" class="muted">· rows: {{ h.data.length }}</span>
@@ -242,7 +255,13 @@ onMounted(loadHistory)
 }
 
 /* 버튼 */
-.actions { margin-top: 2px; display: flex; gap: 8px; }
+.actions { margin-top: 2px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.target-label { color: var(--muted); font-size: 13px; }
+.target-select {
+  padding: 10px; border-radius: 10px; border: 1px solid var(--border);
+  background: var(--surface-2); color: var(--text); font: inherit;
+}
+.target-select:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .btn {
   padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border);
   background: var(--topbar); color: var(--text); cursor: pointer;

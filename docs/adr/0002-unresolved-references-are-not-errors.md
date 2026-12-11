@@ -1,0 +1,5 @@
+# Unresolved references return a status, not an MCP error
+
+When a tool input names no entity (an **unresolved reference**), the tool returns a normal result with an explicit unresolved status, the offending field and value, and nearby valid values, instead of an MCP error; an **empty match** (inputs resolve, no data in scope) is reported separately. Silent empty results made agents conclude that devices did not exist, while hard errors trip harness circuit breakers (Hermes pauses the whole server after three consecutive errors) that agents hit easily by retrying guessed IDs.
+
+Only canonical identifier forms resolve, and every tool accepts the same ones (for a building: its dataset ID, name, CityGML model ID or IndoorGML ID). A value outside those forms is never guessed into a match; its unresolved status suggests the closest canonical value instead. Guessing would need a new parsing rule for every form an agent invents, and would hide the correction from the agent, which then keeps using the wrong form.

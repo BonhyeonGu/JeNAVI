@@ -30,8 +30,6 @@ type EngineSnapshot = {
   lastMaterializeMs: number
   indexPoints: IndexPointView[]
   residentObs: number
-  aggMode: string
-  computeMs: number
 }
 type MqttMonitor = {
   running: boolean
@@ -40,6 +38,52 @@ type MqttMonitor = {
   broker: string
   recent: RecentObs[]
   engine: EngineSnapshot | null
+}
+type StaStatus = {
+  enabled: boolean
+  status: 'disabled' | 'waiting' | 'connected' | 'auth_required' | 'unavailable'
+}
+const sta = ref<StaStatus | null>(null)
+const staBusy = ref(false)
+const staError = ref('')
+const staStatusText: Record<StaStatus['status'], string> = {
+  disabled: '비활성화됨',
+  waiting: '관측 수신 대기 중',
+  connected: '원격 관측 수집 중',
+  auth_required: '원격 STA 인증을 확인해주세요.',
+  unavailable: '원격 STA 연결을 확인해주세요.',
+}
+let staTimer: ReturnType<typeof setTimeout> | undefined
+let staRequest: AbortController | undefined
+let unmounted = false
+
+async function updateSta(action?: 'start' | 'stop') {
+  clearTimeout(staTimer)
+  staRequest?.abort()
+  const request = new AbortController()
+  staRequest = request
+  staBusy.value = !!action
+  try {
+    const response = await fetch(`/api/sta2/${action ?? 'status'}`, {
+      method: action ? 'POST' : 'GET',
+      ...(action ? { headers: { 'Content-Type': 'application/json' }, body: '{}' } : {}),
+      signal: request.signal,
+    })
+    if (!response.ok) throw new Error(`STA 2.0 요청 실패 (HTTP ${response.status})`)
+    const result: StaStatus = await response.json()
+    if (request.signal.aborted) return
+    sta.value = result
+    staError.value = ''
+  } catch (error) {
+    if (!request.signal.aborted) {
+      staError.value = error instanceof Error ? error.message : 'STA 2.0 상태를 확인하지 못했습니다.'
+    }
+  } finally {
+    if (!request.signal.aborted && !unmounted) {
+      staBusy.value = false
+      staTimer = setTimeout(() => updateSta(), 3000)
+    }
+  }
 }
 
 /* ─────────────── 상태 ─────────────── */
@@ -54,10 +98,16 @@ const running = computed(() => monitor.value?.running ?? false)
 const applying = computed(() => monitor.value?.engine?.enabled ?? false)
 
 onMounted(() => {
+  void updateSta()
   refresh()
   startAuto()
 })
-onUnmounted(() => stopAuto())
+onUnmounted(() => {
+  unmounted = true
+  staRequest?.abort()
+  clearTimeout(staTimer)
+  stopAuto()
+})
 
 function startAuto() {
   if (timer) return
@@ -97,13 +147,10 @@ async function callAction(path: string, label: string) {
   }
 }
 
-const startReal = () => callAction('/mqtt/start?target=real', '실제 시작')
-const startExperiment = () => callAction('/mqtt/start?target=experiment', '실험 시작')
+const startReal = () => callAction('/mqtt/start', '실제 시작')
 const stop = () => callAction('/mqtt/stop', 'stop')
 const applyOn = () => callAction('/mqtt/apply?on=true', '반영 시작')
 const applyOff = () => callAction('/mqtt/apply?on=false', '반영 중지')
-const setMode = (m: string) => callAction(`/mqtt/mode?value=${m}`, `산출모드 ${m}`)
-const aggMode = computed(() => monitor.value?.engine?.aggMode ?? 'both')
 
 /* ─────────────── Formatter ─────────────── */
 function fmtTime(ms?: number) {
@@ -118,6 +165,21 @@ function fmtResult(arr: string[]) {
 
 <template>
   <div class="mq-wrap">
+    <section class="av-card sta-card" aria-labelledby="sta-title" :aria-busy="staBusy">
+      <div class="av-card-head">
+        <h2 id="sta-title" class="av-title">STA 2.0 원격 관측 수집</h2>
+        <span class="badge" :class="sta?.enabled ? 'on' : 'off'" role="status">
+          {{ sta ? staStatusText[sta.status] : '상태 확인 중' }}
+        </span>
+      </div>
+      <p class="sta-description">활성화하면 원격 관측을 RDF로 누적하고 빠른시작에 최근 센서값을 표시합니다.</p>
+      <div class="controls">
+        <button class="av-btn primary" :disabled="staBusy || !sta || sta.enabled" @click="updateSta('start')">수집 활성화</button>
+        <button class="av-btn danger" :disabled="staBusy || !sta?.enabled" @click="updateSta('stop')">수집 비활성화</button>
+        <button class="av-btn refresh-btn" :disabled="staBusy" @click="updateSta()">상태 새로고침</button>
+      </div>
+      <p v-if="staError" class="av-error" role="alert">{{ staError }}</p>
+    </section>
     <!-- 제어 + 상태 카드 -->
     <section class="av-card">
       <div class="av-card-head">
@@ -133,7 +195,6 @@ function fmtResult(arr: string[]) {
 
       <div class="controls">
         <button class="av-btn primary" @click="startReal" :disabled="busy || running">실제(aidtlab) 시작</button>
-        <button class="av-btn experiment" @click="startExperiment" :disabled="busy || running">실험(로컬) 시작</button>
         <button class="av-btn danger" @click="stop" :disabled="busy || !running">중지</button>
         <span class="sep"></span>
         <button class="av-btn apply" @click="applyOn" :disabled="busy || !running || applying">반영(온톨로지 적용)</button>
@@ -170,15 +231,7 @@ function fmtResult(arr: string[]) {
         <span class="badge" :class="applying ? 'on' : 'off'">{{ applying ? 'ON' : 'OFF' }}</span>
       </div>
 
-      <!-- 라이브 집계 산출 방식 (공정 벤치마크는 [실험] 탭) -->
-      <div class="controls" style="margin-bottom:10px">
-        <span style="font-size:12px;color:#aaa">집계 산출:</span>
-        <button class="av-btn" :class="{ apply: aggMode==='indexed' }" @click="setMode('indexed')" :disabled="busy">IndexPoint O(k)</button>
-        <button class="av-btn" :class="{ apply: aggMode==='naive' }" @click="setMode('naive')" :disabled="busy">스캔(미사용) O(W)</button>
-        <span style="font-size:11px;color:#777">공정 비교는 [실험] 탭에서</span>
-      </div>
       <div class="stat-grid" style="margin-bottom:12px">
-        <div class="stat"><div class="stat-label">산출 시간 ({{ aggMode }})</div><div class="stat-value mono">{{ monitor.engine.computeMs }} ms</div></div>
         <div class="stat"><div class="stat-label">윈도우 거주 Obs</div><div class="stat-value muted">{{ monitor.engine.residentObs }}</div></div>
       </div>
 
@@ -245,6 +298,9 @@ function fmtResult(arr: string[]) {
 
 <style scoped>
 .mq-wrap { display: flex; flex-direction: column; gap: 24px; }
+.sta-card .av-card-head,.sta-card .controls { flex-wrap: wrap; gap: 12px; }
+.sta-card .av-title { margin: 0; }
+.sta-description { color: #aaa; font-size: 13px; line-height: 1.7; margin: 0 0 16px; }
 
 .av-card, .card {
   background: #111; border: 1px solid #2a2a2a; border-radius: 16px; padding: 16px; color: #e7e7e7;
@@ -262,8 +318,6 @@ function fmtResult(arr: string[]) {
 .av-btn:disabled { opacity: .45; cursor: not-allowed; }
 .av-btn.primary { border-color: #2a3cff; background: #2a3cff; color: #fff; }
 .av-btn.primary:hover:not(:disabled) { background: #364cff; }
-.av-btn.experiment { border-color: #2f7a55; background: #1c3a2c; color: #aef0c8; }
-.av-btn.experiment:hover:not(:disabled) { background: #2f7a55; color: #fff; }
 .av-btn.apply { border-color: #6a4acc; background: #2a1c44; color: #d4c2ff; }
 .av-btn.apply:hover:not(:disabled) { background: #6a4acc; color: #fff; }
 .sep { width: 1px; height: 22px; background: #333; display: inline-block; margin: 0 4px; }

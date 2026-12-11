@@ -26,6 +26,7 @@
     
     <!-- Jena의 로그 레벨 설정 추가 -->
     <logger name="org.apache.jena" level="DEBUG"/>
+    <logger name="org.apache.jena.riot" level="ERROR"/>
     <logger name="org.apache.jena.query.ARQ" level="DEBUG"/>
     <logger name="org.apache.jena.sparql.engine.optimizer.reorder" level="DEBUG"/>
     <logger name="org.apache.jena.sparql.exec" level="DEBUG"/>

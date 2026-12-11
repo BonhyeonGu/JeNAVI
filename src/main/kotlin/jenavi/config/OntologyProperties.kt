@@ -32,14 +32,4 @@ object OntologyProperties {
         get() = System.getenv("MQTT_PASSWORD")?.takeIf { it.isNotBlank() }
     val mqttQos: Int
         get() = System.getenv("MQTT_QOS")?.toIntOrNull() ?: 1
-
-    // --- 실험 레인 (직접 구동한 로컬 브로커 + EXP_ 가짜 fleet) ---
-    // /mqtt/start?target=experiment 로 런타임 선택. (실제 데이터 오염 방지: 실험은 항상 별도
-    // 브로커에서 — aidtlab은 읽기전용 참조)
-    val experimentMqttBroker: String
-        get() = System.getenv("EXPERIMENT_MQTT_BROKER") ?: "tcp://localhost:1883"
-    // 실험 브로커엔 EXP_ fleet만 있으므로 와일드카드로 모든 per-MDS Observation 토픽을 구독.
-    val experimentMqttTopics: List<String>
-        get() = (System.getenv("EXPERIMENT_MQTT_TOPICS") ?: "v1.1/+/Observations")
-            .split(",").map { it.trim() }.filter { it.isNotEmpty() }
 }

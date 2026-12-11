@@ -93,6 +93,7 @@ tasks.withType(JavaExec::class.java) {
  * exclude로 해결되면 없어도 되지만, 개발 중엔 편합니다.
  */
 tasks.named<BootJar>("bootJar") {
+	mainClass.set("jenavi.ApplicationKt")
 	duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
 
@@ -101,3 +102,4 @@ tasks.register<JavaExec>("debug") {
 	classpath = sourceSets["main"].runtimeClasspath
 	jvmArgs("-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=*:5005")
 }
+

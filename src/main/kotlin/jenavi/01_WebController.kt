@@ -2,6 +2,7 @@ package jenavi
 //--------------------------------------------------------------------
 import jenavi.config.OntologyProperties
 import jenavi.contracts.*
+import jenavi.sta.StaObservationService
 import org.springframework.http.MediaType
 //--------------------------------------------------------------------
 import org.slf4j.Logger
@@ -29,7 +30,7 @@ import java.lang.management.ManagementFactory
 @RestController
 @RequestMapping("/api")
 @CrossOrigin(origins = ["*"])
-class WebController(private val ontology: Ontology) {
+class WebController(private val ontology: Ontology, private val staObservations: StaObservationService) {
     private val logger: Logger = LoggerFactory.getLogger(WebController::class.java)
 
     @Volatile
@@ -39,7 +40,7 @@ class WebController(private val ontology: Ontology) {
         // 서버 기동 시 1회 자동 로드
         try {
             logger.info("Startup: loadDefaultOntologies from ./_OWL + ./_RDF ...")
-            val sum = ontology.loadDefaultOntologies(followImports = true)
+            val sum = ontology.loadDefaultOntologies(followImports = false)
             ontQ = OntQuery(ontology, cache = true)
 
             logger.info(
@@ -166,10 +167,16 @@ class WebController(private val ontology: Ontology) {
 
     // 온톨로지 초기화, 그런데 ontQ를 새로 만드는 것은 시간에 포함하지 않음
     @GetMapping("/init")
-    fun init(): ResponseEntity<ApiResponse<Map<String, String>>> {
+    fun init(request: jakarta.servlet.http.HttpServletRequest): ResponseEntity<ApiResponse<Map<String, String>>> {
+        if (!isHostOnlyRequest(request)) {
+            logger.warn("Rejected GET /api/init from {}", request.remoteAddr)
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(ApiResponse(status = "error", timeMs = 0,
+                data = mapOf("error" to "Full reset is allowed only from the server host")))
+        }
         logger.info("User Request GET /api/init : FULL reset")
         return try {
             val elapsed = ontology.fullResetAndReload()
+            staObservations.restore()
             ontQ = OntQuery(ontology, cache = true)
             ResponseEntity.ok(
                 ApiResponse(
@@ -201,7 +208,13 @@ class WebController(private val ontology: Ontology) {
         //logger.info("POST /api/queryRun : ${query.replace('\n', ' ')}")
         logger.info("POST /api/queryRun")
         return try {
-            val timed: TimedResult = ontQ.runSparql(query)
+            val timed: TimedResult = when (request.target) {
+                "ontology" -> if (ontQ.isReadQuery(query)) {
+                    staObservations.readCombinedDataset { ontQ.runArchiveSparql(query, it) }
+                } else ontQ.runSparql(query)
+                "archive" -> staObservations.readArchiveDataset { ontQ.runArchiveSparql(query, it) }
+                else -> throw IllegalArgumentException("target must be ontology or archive")
+            }
 
             val body: ApiResponse<Any> = when (val r = timed.result) {
                 is QueryResult.Table -> ApiResponse("ok", timed.millis, TableDTO(r.vars, r.rows))
@@ -802,3 +815,14 @@ class WebController(private val ontology: Ontology) {
     }
 
 }
+
+private val loopbackAddresses = setOf("127.0.0.1", "::1", "0:0:0:0:0:0:0:1")
+
+/**
+ * A full reset discards demo data, so only the server host may trigger it: loopback peer and Host
+ * (against DNS rebinding), and not a page from another site loaded in a browser on that host.
+ */
+internal fun isHostOnlyRequest(request: jakarta.servlet.http.HttpServletRequest): Boolean =
+    request.remoteAddr in loopbackAddresses &&
+        request.serverName.lowercase().trim('[', ']') in loopbackAddresses + "localhost" &&
+        request.getHeader("Sec-Fetch-Site").let { it == null || it == "same-origin" || it == "none" }

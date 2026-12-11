@@ -52,3 +52,7 @@ _TDB
 
 .omc/
 derby.log
+
+# Generated synthetic replay RDF datasets
+_EXPERIMENTS/
+/.sta2-local.properties

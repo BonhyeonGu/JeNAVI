@@ -7,7 +7,6 @@
           <RouterLink to="/browser" class="link" active-class="active">브라우저</RouterLink>
           <RouterLink to="/query" class="link" active-class="active">질의기</RouterLink>
           <RouterLink to="/realtime" class="link" active-class="active">실시간</RouterLink>
-          <RouterLink to="/experiment" class="link" active-class="active">실험</RouterLink>
           <RouterLink to="/admin" class="link" active-class="active">관리</RouterLink>
         </nav>
 
@@ -19,7 +18,7 @@
       </div>
     </header>
 
-    <main class="main">
+    <main class="main" :class="{ 'main--city': $route.name === 'Fast' }">
       <RouterView />
     </main>
   </div>
@@ -39,7 +38,7 @@
 
 /* 좌우 정렬 래퍼 */
 .topbar-inner {
-  max-width: 1100px;
+  max-width: 1600px;
   margin: 0 auto;
   display: flex; align-items: center; justify-content: space-between;
   gap: 16px;
@@ -78,6 +77,17 @@
 }
 
 .main { max-width: 1100px; margin: 24px auto; padding: 0 16px; }
+.main.main--city { box-sizing: border-box; max-width: 1600px; width: calc(100% - 64px); margin: 32px auto; padding: 0; }
+.nav { min-width: 0; overflow-x: auto; }
+.link { white-space: nowrap; }
+.brand { flex-shrink: 0; }
+@media (max-width: 760px) {
+  .main.main--city { width: calc(100% - 32px); margin: 24px auto; }
+  .topbar-inner { gap: 8px; }
+  .nav { gap: 2px; }
+  .link { padding: 8px; font-size: 14px; }
+  .brand-sub { display: none; }
+}
 </style>
 
 <style>
@@ -92,7 +102,7 @@
   --accent: #7aa2ff;
   --accent-2: #6fd8b4;
 }
-html, body { background: var(--bg); color: var(--text); }
+html, body { margin: 0; background: var(--bg); color: var(--text); }
 
 .layout { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
 

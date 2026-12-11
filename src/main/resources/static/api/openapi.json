@@ -1,0 +1,2166 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Jenavi developer API",
+    "version": "1.0.0",
+    "description": "Curated machine-readable REST contract for developers and coding harnesses. Start with entity discovery, reuse returned IDs, then query observations, routes or Tasks. SPARQL exposes arbitrary RDF relationships. This contract intentionally omits administrative and ingestion endpoints. MCP tool discovery and this REST contract are separate interfaces. REST accepts the compact MCP identifiers (citygml:…, indoorgml:…, sta:…) as well as full IRIs and returns full IRIs. Examples illustrate payload structure, not guaranteed current data or authorization."
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Discovery"
+    },
+    {
+      "name": "Observations"
+    },
+    {
+      "name": "Spatial"
+    },
+    {
+      "name": "Routes"
+    },
+    {
+      "name": "Tasks"
+    },
+    {
+      "name": "SPARQL"
+    }
+  ],
+  "paths": {
+    "/api/v1/entities": {
+      "get": {
+        "operationId": "searchEntities",
+        "tags": [
+          "Discovery"
+        ],
+        "summary": "Discover spaces, Things, metrics and capabilities",
+        "description": "Search before querying observations or routes. Sensor and actuator results are STA Things classified by attached datastreams/capabilities. Installation and observed target are distinct relationships. Pagination uses offset and limit; retain the exact returned IDs. Example IDs in this document are illustrative and must be checked against the current catalog.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            "description": "Text search."
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "Use the exact REST identifier returned by discovery. RDF IRIs identify resources; they are not necessarily downloadable URLs. Compact MCP identifiers such as citygml:… are also accepted."
+            },
+            "description": "Exact entity ID or a supported catalog alias."
+          },
+          {
+            "name": "building",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "Use the exact REST identifier returned by discovery. RDF IRIs identify resources; they are not necessarily downloadable URLs. Compact MCP identifiers such as citygml:… are also accepted."
+            },
+            "description": "Restrict discovery by the corresponding catalog relationship."
+          },
+          {
+            "name": "floor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "Use the exact REST identifier returned by discovery. RDF IRIs identify resources; they are not necessarily downloadable URLs. Compact MCP identifiers such as citygml:… are also accepted."
+            },
+            "description": "Restrict discovery by the corresponding catalog relationship."
+          },
+          {
+            "name": "space",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "Use the exact REST identifier returned by discovery. RDF IRIs identify resources; they are not necessarily downloadable URLs. Compact MCP identifiers such as citygml:… are also accepted."
+            },
+            "description": "Matches the entity itself or its installedSpaces ID. This entity-catalog filter does not include observed targets."
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "building",
+                "space",
+                "device",
+                "sensor",
+                "actuator",
+                "metric"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000,
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Entity catalog page. total counts all matches before pagination.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityPage"
+                },
+                "examples": {
+                  "empty": {
+                    "summary": "No matches",
+                    "value": {
+                      "items": [],
+                      "total": 0,
+                      "limit": 50,
+                      "offset": 0,
+                      "truncated": false
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, unsupported mode/filter/window, incompatible units, or unknown selected resource. Error body follows the server error handler and is not a stable domain DTO."
+          }
+        }
+      }
+    },
+    "/api/v1/observations/query": {
+      "post": {
+        "operationId": "queryObservations",
+        "tags": [
+          "Observations"
+        ],
+        "summary": "Read latest values, rank fields, retrieve history or aggregate common time buckets",
+        "description": "Historical modes are series, assessment and aggregate. Omitted history bounds default to the last 30 minutes; bounds must satisfy configured historyStart <= from < to <= server now. series/assessment include the end instant; aggregate uses [from,to). A relative request resolves against server time and returns absolute bounds. For series pagination retain the returned from/to and set pageFrom=nextFrom, removing lookbackSeconds. Inspect truncated, samplesTruncated, nextFrom, historyCoverage and limitations; unverified coverage does not prove completeness. Ranking requires metric and a freshness window, excludes stale/non-numeric/incomparable fields, and ranks latest reports, not window averages. Assessment uses the supplied threshold; absent thresholds yield unknown. Aggregate requires metric, up to 100 selected streams and compatible units: latest numeric value per UTC-aligned bucket/field, intersection of buckets for all selected fields, within-group mean then equal-weight mean across common buckets. sum is the sum of those group bucket means. No imputation. Truncated aggregation yields null statistics. Space filters can match installation or observed target. limit bounds returned fields, not total historical samples; narrow historical windows if read limits are reached.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObservationRequest"
+              },
+              "examples": {
+                "latest": {
+                  "summary": "Latest reports in a discovered room",
+                  "value": {
+                    "space": "https://github.com/BonhyeonGu/resources/SMARTCITY_LAB__RV2024__mod-IFC4x3_pre#GML_2a5NGcjPPAd8NQpSSC_h9gL"
+                  }
+                },
+                "ranking": {
+                  "summary": "Highest recent metric reports",
+                  "value": {
+                    "mode": "ranking",
+                    "metric": "CO",
+                    "lookbackSeconds": 300,
+                    "limit": 3
+                  }
+                },
+                "series": {
+                  "summary": "Last 30 minutes; use returned pagination bounds",
+                  "value": {
+                    "mode": "series",
+                    "metric": "CO",
+                    "space": "https://github.com/BonhyeonGu/resources/SMARTCITY_LAB__RV2024__mod-IFC4x3_pre#GML_2a5NGcjPPAd8NQpSSC_h9gL",
+                    "lookbackSeconds": 1800
+                  }
+                },
+                "assessment": {
+                  "summary": "Caller-defined threshold, not a safety verdict",
+                  "value": {
+                    "mode": "assessment",
+                    "metric": "CO",
+                    "space": "https://github.com/BonhyeonGu/resources/SMARTCITY_LAB__RV2024__mod-IFC4x3_pre#GML_2a5NGcjPPAd8NQpSSC_h9gL",
+                    "lookbackSeconds": 1800,
+                    "threshold": {
+                      "operator": "gt",
+                      "value": 500,
+                      "unit": "ppm",
+                      "source": "User-provided demonstration threshold"
+                    }
+                  }
+                },
+                "aggregate": {
+                  "summary": "Two rooms compared over common minute buckets",
+                  "value": {
+                    "mode": "aggregate",
+                    "metric": "CO",
+                    "lookbackSeconds": 1800,
+                    "aggregation": {
+                      "bucketSeconds": 60,
+                      "groups": [
+                        {
+                          "space": "https://github.com/BonhyeonGu/resources/SMARTCITY_LAB__RV2024__mod-IFC4x3_pre#GML_2a5NGcjPPAd8NQpSSC_h9gL"
+                        },
+                        {
+                          "space": "https://github.com/BonhyeonGu/resources/SMARTCITY_LAB__RV2024__mod-IFC4x3_pre#GML_102NLPzO56tQ8o1L6TH5TY"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Observation fields or aggregation statistics, with coverage and truncation metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObservationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, unsupported mode/filter/window, incompatible units, or unknown selected resource. Error body follows the server error handler and is not a stable domain DTO."
+          },
+          "404": {
+            "description": "Requested building was not found."
+          },
+          "500": {
+            "description": "Observation query failed."
+          }
+        }
+      }
+    },
+    "/api/v1/spatial/nearby": {
+      "post": {
+        "operationId": "findNearby",
+        "tags": ["Spatial"],
+        "summary": "Find modeled entities by straight-line distance",
+        "description": "Search from an entity's representative geometry centre or an explicit position. Results are ordered by distance to stored target geometry in metres. In 3D, features without usable elevations are excluded. Refer to warnings and truncation before using results as an exhaustive ranking.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ProximityRequest" },
+              "examples": {
+                "coordinate": {
+                  "summary": "Nearby modeled buildings from a position in 3D",
+                  "value": { "coordinates": [374420, 283070, 50], "crs": "EPSG:5186", "targetType": "building", "limit": 3 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Ranked candidates and spatial provenance", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProximityResponse" } } } },
+          "400": { "description": "Invalid origin, coordinate reference system, dimension or search parameters" },
+          "404": { "description": "The requested origin or building is unavailable" }
+        }
+      }
+    },
+    "/api/v1/spatial/surfaces": {
+      "get": {
+        "operationId": "listSurfaces",
+        "tags": ["Spatial"],
+        "summary": "Page through entity MultiSurfaces or complete polygons",
+        "description": "Supply exactly one of entityId or building. entityId returns MultiSurfaces directly linked by geo:hasGeometry to any RDF entity, regardless of its class. building traverses building exterior geometry. Supply a returned geometryId to read complete polygons, including interior rings. Pass nextCursor unchanged with the same entity or building and geometryId to continue. Null marks the final page. These surfaces require closure and topology checks before volume calculation.",
+        "parameters": [
+          { "name": "entityId", "in": "query", "description": "Full RDF entity IRI, or its compact MCP identifier, whose directly linked MultiSurfaces are requested. Supply exactly one of entityId or building.", "schema": { "type": "string", "format": "uri", "minLength": 1, "maxLength": 2048 } },
+          { "name": "building", "in": "query", "description": "Building dataset ID from entity discovery (building.id), or a full CityGML Building or CityModel IRI. Supply exactly one of entityId or building.", "schema": { "type": "string", "minLength": 1, "maxLength": 2048 } },
+          { "name": "geometryId", "in": "query", "description": "Geometry identifier returned by this endpoint. Selects polygon pages.", "schema": { "type": "string" } },
+          { "name": "cursor", "in": "query", "description": "Opaque continuation token bound to the entity or building and geometry selection.", "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "description": "Maximum surfaces or complete polygons per page. Polygon pages may yield fewer items to keep the page within 1500 coordinate positions.", "schema": { "type": "integer", "minimum": 1, "maximum": 20, "default": 5 } }
+        ],
+        "responses": {
+          "200": { "description": "Surface references or complete polygon coordinates and continuation cursor", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SurfacePage" } } } },
+          "400": { "description": "Invalid parameters or cursor for this selection" },
+          "404": { "description": "Entity, building or geometry within the selected scope was not found" },
+          "422": { "description": "Stored geometry cannot be returned as supported complete polygons" }
+        }
+      }
+    },
+    "/api/v1/routes/plan": {
+      "post": {
+        "operationId": "planRoutes",
+        "tags": [
+          "Routes"
+        ],
+        "summary": "Plan IndoorGML route candidates between discovered spaces",
+        "description": "Optimizes fewest IndoorGML transitions. Results are model candidates, not verified physical passage or emergency-exit guarantees. Inspect missingEvidence and confirmed. Distinct candidates can differ only in a final door. Blocking a transition must use its complete transitionId, not a label.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RouteRequest"
+              },
+              "examples": {
+                "outside": {
+                  "summary": "Route from a discovered room to modeled outside",
+                  "value": {
+                    "building": "SMARTCITY_LAB__RV2024__mod-IFC4x3",
+                    "from": "https://github.com/BonhyeonGu/resources/SMARTCITY_LAB__RV2024__mod-IFC4x3_pre#GML_2a5NGcjPPAd8NQpSSC_h9gL",
+                    "destination": "outside",
+                    "limit": 3
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Route candidates or status=no_route with an empty candidates list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, unsupported mode/filter/window, incompatible units, or unknown selected resource. Error body follows the server error handler and is not a stable domain DTO."
+          },
+          "404": {
+            "description": "Building not found."
+          }
+        }
+      }
+    },
+    "/api/v1/tasks/{id}": {
+      "get": {
+        "operationId": "getTask",
+        "tags": [
+          "Tasks"
+        ],
+        "summary": "Read an ingested Task and its command processing status",
+        "description": "Reads the RDF representation; a newly submitted Task may not be present until synchronization. Command processing status is not independent confirmation of current physical device state.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Recorded Task.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskReading"
+                },
+                "examples": {
+                  "record": {
+                    "summary": "Illustrative completed command",
+                    "value": {
+                      "id": 123,
+                      "capabilityId": 12,
+                      "status": "completed",
+                      "parameters": {
+                        "motor": "close"
+                      },
+                      "creationTime": "2026-11-19T06:28:26Z",
+                      "runLog": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, unsupported mode/filter/window, incompatible units, or unknown selected resource. Error body follows the server error handler and is not a stable domain DTO."
+          },
+          "404": {
+            "description": "Task is not in the RDF archive yet."
+          }
+        }
+      }
+    },
+    "/api/v1/tasks": {
+      "post": {
+        "operationId": "submitTask",
+        "tags": [
+          "Tasks"
+        ],
+        "summary": "Submit a device command through the separately configured STA Plane gateway",
+        "description": "This operation can actuate hardware. Disabled unless STA2_COMMANDS_ENABLED=true. When STA2_COMMAND_TOKEN (at least 32 characters) is set, requires that bearer token and HTTPS or a loopback connection as seen by the application; without it the operation is open to every caller. The server also needs STA2_COMMAND_BASE, STA2_COMMAND_USERNAME and STA2_COMMAND_PASSWORD; upstream must use HTTPS unless STA2_COMMAND_ALLOW_HTTP=true. Discover capabilities and their parameter definitions first. No automatic retry: after an unknown outcome inspect Task history before resubmitting. Acceptance does not imply completion or physical state.",
+        "security": [
+          {
+            "CommandBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Plane accepted the command; follow the Task ID after ingestion.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskSubmission"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, unsupported mode/filter/window, incompatible units, or unknown selected resource. Error body follows the server error handler and is not a stable domain DTO."
+          },
+          "401": {
+            "description": "Missing or incorrect command bearer token."
+          },
+          "403": {
+            "description": "The incoming request is neither HTTPS nor loopback."
+          },
+          "404": {
+            "description": "Capability missing in RDF or no longer present at Plane."
+          },
+          "502": {
+            "description": "Plane credential permission failure or unknown command outcome. Do not retry blindly."
+          },
+          "503": {
+            "description": "Command API or upstream gateway configuration is unavailable or invalid."
+          }
+        }
+      }
+    },
+    "/api/query": {
+      "post": {
+        "operationId": "runSparql",
+        "tags": [
+          "SPARQL"
+        ],
+        "summary": "Query RDF with Jenavi JSON request and result wrappers",
+        "description": "Use this escape hatch for predicates or joins not covered by the curated v1 endpoints. Supply application/json, not application/sparql-query. SELECT/ASK on target=ontology reads the combined ontology and historical archive in one query. target=archive reads only the archive. Read queries also support CONSTRUCT/DESCRIBE. Bound SELECT results with LIMIT/OFFSET; reads cap results at 10000 rows/triples and may time out. This REST endpoint is not equivalent to the read-only MCP SPARQL tool: target=ontology also accepts SPARQL UPDATE, which changes the primary ontology. The command bearer scheme does not gate this route. Examples intentionally show read-only queries. Resource IRIs are identifiers; query their triples here rather than trying to download those IRIs.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SparqlRequest"
+              },
+              "examples": {
+                "classes": {
+                  "summary": "Discover populated RDF classes",
+                  "value": {
+                    "query": "SELECT DISTINCT ?type WHERE { ?entity a ?type } ORDER BY ?type LIMIT 25",
+                    "target": "ontology"
+                  }
+                },
+                "ask": {
+                  "summary": "Check whether the combined dataset has triples",
+                  "value": {
+                    "query": "ASK { ?s ?p ?o }",
+                    "target": "ontology"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Typed result inside status/timeMs/data; not standard SPARQL Protocol JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SparqlResponse"
+                },
+                "examples": {
+                  "table": {
+                    "summary": "SELECT result shape",
+                    "value": {
+                      "status": "ok",
+                      "timeMs": 5,
+                      "data": {
+                        "vars": [
+                          "type"
+                        ],
+                        "rows": [
+                          [
+                            "http://www.w3.org/2002/07/owl#Class"
+                          ]
+                        ]
+                      }
+                    }
+                  },
+                  "ask": {
+                    "summary": "ASK result shape",
+                    "value": {
+                      "status": "ok",
+                      "timeMs": 2,
+                      "data": {
+                        "value": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid target or rejected query/limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SparqlError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Query failed; response message is Internal server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SparqlError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "CommandBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Only required by POST /api/v1/tasks; configured by STA2_COMMAND_TOKEN."
+      }
+    },
+    "schemas": {
+      "EntityReference": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
+      },
+      "EntitySpace": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "building": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EntityReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "floor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EntityReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "indoorIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "building",
+          "floor",
+          "indoorIds"
+        ]
+      },
+      "EntityCapability": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "actuator": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EntityReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parameters": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "actuatedProperties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntityReference"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "actuator",
+          "parameters",
+          "actuatedProperties"
+        ]
+      },
+      "EntityStream": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "metrics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntityReference"
+            }
+          },
+          "observedTargets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntitySpace"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "metrics",
+          "observedTargets"
+        ]
+      },
+      "EntityItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kinds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "building": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EntityReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "floor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EntityReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "installedSpaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntitySpace"
+            }
+          },
+          "observedTargets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntitySpace"
+            }
+          },
+          "streams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntityStream"
+            }
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntityCapability"
+            }
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kinds",
+          "description",
+          "building",
+          "floor",
+          "installedSpaces",
+          "observedTargets",
+          "streams",
+          "capabilities",
+          "sources",
+          "aliases",
+          "missing"
+        ]
+      },
+      "EntityPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntityItem"
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset",
+          "truncated"
+        ]
+      },
+      "ObservationThreshold": {
+        "type": "object",
+        "properties": {
+          "operator": {
+            "type": "string",
+            "enum": [
+              "gt",
+              "gte",
+              "lt",
+              "lte"
+            ]
+          },
+          "value": {
+            "type": "number"
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "description": "Caller-provided origin of the threshold; not an inferred safety standard."
+          }
+        },
+        "required": [
+          "operator",
+          "value",
+          "unit",
+          "source"
+        ]
+      },
+      "ObservationGroup": {
+        "type": "object",
+        "description": "Specify exactly one space or a nonempty things list. IDs must match the selected observation fields.",
+        "properties": {
+          "space": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "description": "Use the exact REST identifier returned by discovery. RDF IRIs identify resources; they are not necessarily downloadable URLs. Compact MCP identifiers such as citygml:… are also accepted."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "things": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "Use the exact REST identifier returned by discovery. RDF IRIs identify resources; they are not necessarily downloadable URLs. Compact MCP identifiers such as citygml:… are also accepted."
+            },
+            "maxItems": 100,
+            "default": []
+          }
+        }
+      },
+      "ObservationAggregationRequest": {
+        "type": "object",
+        "properties": {
+          "bucketSeconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 86400,
+            "default": 60
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ObservationGroup"
+            },
+            "maxItems": 100,
+            "default": []
+          }
+        }
+      },
+      "ObservationRequest": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "latest",
+              "ranking",
+              "series",
+              "assessment",
+              "aggregate"
+            ],
+            "default": "latest"
+          },
+          "metric": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "description": "Observed-property RDF ID or supported metric name. Discover streams.metrics first; ranking and aggregate require this field."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "thing": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "description": "Use the exact REST identifier returned by discovery. RDF IRIs identify resources; they are not necessarily downloadable URLs. Compact MCP identifiers such as citygml:… are also accepted."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "space": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "description": "Use the exact REST identifier returned by discovery. RDF IRIs identify resources; they are not necessarily downloadable URLs. Compact MCP identifiers such as citygml:… are also accepted."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "building": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "description": "Use the exact REST identifier returned by discovery. RDF IRIs identify resources; they are not necessarily downloadable URLs. Compact MCP identifiers such as citygml:… are also accepted."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "floor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "description": "Use the exact REST identifier returned by discovery. RDF IRIs identify resources; they are not necessarily downloadable URLs. Compact MCP identifiers such as citygml:… are also accepted."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "description": "ISO 8601 instant with UTC Z or an explicit offset."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "to": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "description": "ISO 8601 instant with UTC Z or an explicit offset."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "default": "desc"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 50
+          },
+          "maxAgeSeconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 86400
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": 300
+          },
+          "expectedIntervalSeconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3600
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ObservationThreshold"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pageFrom": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "description": "ISO 8601 instant with UTC Z or an explicit offset."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lookbackSeconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Relative window ending at server now. Not valid for latest. Ranking maximum 86400 seconds; overrides maxAgeSeconds. Historical requests cannot precede configured historyStart. Mutually exclusive with from, to and pageFrom."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "aggregation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ObservationAggregationRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ObservationPlace": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
+      },
+      "ObservationSample": {
+        "type": "object",
+        "properties": {
+          "observation": {
+            "type": "string"
+          },
+          "time": {
+            "type": "string"
+          },
+          "value": {}
+        },
+        "required": [
+          "observation",
+          "time",
+          "value"
+        ]
+      },
+      "ObservationAssessment": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ObservationThreshold"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exceedingSamples": {
+            "type": "integer"
+          },
+          "observedExceedanceSpanSeconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "explanation": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "threshold",
+          "exceedingSamples",
+          "observedExceedanceSpanSeconds",
+          "explanation"
+        ]
+      },
+      "ObservationItem": {
+        "type": "object",
+        "properties": {
+          "thing": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "datastream": {
+            "type": "string"
+          },
+          "metric": {
+            "type": "string"
+          },
+          "field": {
+            "type": "string"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sourceUnit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "value": {},
+          "time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "freshness": {
+            "type": "string"
+          },
+          "ageSeconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "installedSpaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ObservationPlace"
+            }
+          },
+          "observedSpaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ObservationPlace"
+            }
+          },
+          "samples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ObservationSample"
+            }
+          },
+          "sampleCount": {
+            "type": "integer"
+          },
+          "samplesTruncated": {
+            "type": "boolean"
+          },
+          "unchanged": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gapCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "assessment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ObservationAssessment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "thing",
+          "name",
+          "datastream",
+          "metric",
+          "field",
+          "unit",
+          "sourceUnit",
+          "value",
+          "time",
+          "observation",
+          "freshness",
+          "ageSeconds",
+          "installedSpaces",
+          "observedSpaces",
+          "samples",
+          "sampleCount",
+          "samplesTruncated",
+          "unchanged",
+          "gapCount",
+          "assessment"
+        ]
+      },
+      "ObservationGroupResult": {
+        "type": "object",
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/ObservationGroup"
+          },
+          "fieldCount": {
+            "type": "integer"
+          },
+          "mean": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sum": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "group",
+          "fieldCount",
+          "mean",
+          "sum"
+        ]
+      },
+      "ObservationAggregation": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "bucketSeconds": {
+            "type": "integer"
+          },
+          "commonBucketCount": {
+            "type": "integer"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ObservationGroupResult"
+            }
+          },
+          "method": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "bucketSeconds",
+          "commonBucketCount",
+          "unit",
+          "groups",
+          "method"
+        ]
+      },
+      "ObservationResponse": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string"
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "ISO 8601 instant with UTC Z or an explicit offset."
+          },
+          "from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "description": "ISO 8601 instant with UTC Z or an explicit offset."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "to": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "description": "ISO 8601 instant with UTC Z or an explicit offset."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "maxAgeSeconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expectedIntervalSeconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "collectionStatus": {
+            "type": "string"
+          },
+          "matchedFields": {
+            "type": "integer"
+          },
+          "returnedFields": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "missingFields": {
+            "type": "integer"
+          },
+          "staleFields": {
+            "type": "integer"
+          },
+          "excludedFromRanking": {
+            "type": "integer"
+          },
+          "limitations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ObservationItem"
+            }
+          },
+          "historyCoverage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pageFrom": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "description": "ISO 8601 instant with UTC Z or an explicit offset."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pageTo": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "description": "ISO 8601 instant with UTC Z or an explicit offset."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nextFrom": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "description": "ISO 8601 instant with UTC Z or an explicit offset."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "aggregation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ObservationAggregation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "mode",
+          "generatedAt",
+          "from",
+          "to",
+          "maxAgeSeconds",
+          "expectedIntervalSeconds",
+          "collectionStatus",
+          "matchedFields",
+          "returnedFields",
+          "truncated",
+          "missingFields",
+          "staleFields",
+          "excludedFromRanking",
+          "limitations",
+          "items",
+          "historyCoverage",
+          "pageFrom",
+          "pageTo",
+          "nextFrom",
+          "aggregation"
+        ]
+      },
+      "ProximityRequest": {
+        "type": "object",
+        "required": ["targetType"],
+        "oneOf": [
+          { "required": ["originId"], "not": { "anyOf": [{ "required": ["coordinates"] }, { "required": ["crs"] }] } },
+          { "required": ["coordinates", "crs"], "not": { "required": ["originId"] } }
+        ],
+        "properties": {
+          "originId": { "type": "string", "description": "Entity identifier returned by REST discovery." },
+          "coordinates": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3 },
+          "crs": { "enum": ["EPSG:5186", "OGC:CRS84"], "description": "EPSG:5186 is easting, northing in metres in Jenavi. OGC:CRS84 is longitude, latitude in degrees. Optional Z is in metres in the dataset's vertical datum." },
+          "targetType": { "enum": ["window", "door", "room", "sensor", "building"] },
+          "building": { "type": "string", "description": "Optional building dataset ID from entity discovery (building.id)." },
+          "dimensions": { "type": "integer", "enum": [2, 3], "description": "Defaults to the coordinate count for a point and 2 for an entity." },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 5 }
+        }
+      },
+      "ProximityResponse": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "string" },
+          "targetType": { "type": "string" },
+          "building": { "type": ["string", "null"] },
+          "dimensions": { "type": "integer", "enum": [2, 3] },
+          "crs": { "const": "EPSG:5186" },
+          "distanceUnit": { "const": "m" },
+          "method": { "type": "string" },
+          "origin": {
+            "type": "object",
+            "properties": {
+              "id": { "type": ["string", "null"] },
+              "coordinates": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3 },
+              "sourceIds": { "type": "array", "items": { "type": "string" } }
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "string" },
+                "name": { "type": "string" },
+                "distanceMeters": { "type": "number", "minimum": 0 },
+                "representativeCoordinates": { "type": ["array", "null"], "items": { "type": "number" }, "minItems": 2, "maxItems": 3, "description": "Representative geometry envelope centre. Distance is measured to stored geometry." },
+                "geometrySourceIds": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          },
+          "candidateCount": { "type": "integer", "minimum": 0 },
+          "excludedCount": { "type": "integer", "minimum": 0 },
+          "candidateLimit": { "type": "integer", "minimum": 1 },
+          "truncated": { "type": "boolean" },
+          "warnings": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "SurfacePage": {
+        "type": "object",
+        "required": ["building", "geometryId", "items", "nextCursor", "crs"],
+        "properties": {
+          "building": { "type": ["string", "null"], "description": "Selected building scope, or null for entity queries." },
+          "entityId": { "type": ["string", "null"], "description": "Selected RDF entity. Omitted for building queries." },
+          "geometryId": { "type": ["string", "null"] },
+          "nextCursor": { "type": ["string", "null"], "description": "Pass unchanged to continue the same selection. Null marks the final page." },
+          "crs": { "enum": ["EPSG:5186", null], "description": "Polygon coordinates use easting, northing and optional Z in metres. Surface reference pages return null." },
+          "items": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": ["id", "sourceId"],
+                  "properties": {
+                    "id": { "type": "string", "description": "Geometry identifier for a subsequent geometryId request." },
+                    "sourceId": { "type": "string", "description": "Entity linked to the geometry." }
+                  }
+                },
+                {
+                  "type": "object",
+                  "required": ["index", "rings"],
+                  "properties": {
+                    "index": { "type": "integer", "minimum": 0 },
+                    "rings": {
+                      "type": "array",
+                      "description": "Complete exterior ring followed by interior rings, preserving the stored polygon's topology.",
+                      "minItems": 1,
+                      "items": {
+                        "type": "array",
+                        "items": { "type": "array", "minItems": 2, "maxItems": 3, "items": { "type": "number" } }
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "RouteRequest": {
+        "type": "object",
+        "description": "Provide exactly one to or destination. Use CityGML space, IndoorGML cell or state IDs returned by discovery. Blocked transitions use exact transition IDs from prior results.",
+        "properties": {
+          "building": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Building catalog key from EntityItem.building.id or its aliases, not necessarily the building RDF IRI."
+          },
+          "from": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "Use the exact REST identifier returned by discovery. RDF IRIs identify resources; they are not necessarily downloadable URLs. Compact MCP identifiers such as citygml:… are also accepted."
+          },
+          "to": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "description": "Use the exact REST identifier returned by discovery. RDF IRIs identify resources; they are not necessarily downloadable URLs. Compact MCP identifiers such as citygml:… are also accepted."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "destination": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "outside"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blockedSpaces": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "Use the exact REST identifier returned by discovery. RDF IRIs identify resources; they are not necessarily downloadable URLs. Compact MCP identifiers such as citygml:… are also accepted."
+            },
+            "maxItems": 200,
+            "default": []
+          },
+          "blockedTransitions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "Use the exact REST identifier returned by discovery. RDF IRIs identify resources; they are not necessarily downloadable URLs. Compact MCP identifiers such as citygml:… are also accepted."
+            },
+            "maxItems": 200,
+            "default": []
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3,
+            "default": 3
+          }
+        },
+        "required": [
+          "building",
+          "from"
+        ]
+      },
+      "RoutePlace": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "indoorId": {
+            "type": "string"
+          },
+          "stateId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cityId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "indoorId",
+          "stateId",
+          "cityId"
+        ]
+      },
+      "RouteStep": {
+        "type": "object",
+        "properties": {
+          "transitionId": {
+            "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "from": {
+            "$ref": "#/components/schemas/RoutePlace"
+          },
+          "to": {
+            "$ref": "#/components/schemas/RoutePlace"
+          }
+        },
+        "required": [
+          "transitionId",
+          "kind",
+          "from",
+          "to"
+        ]
+      },
+      "RouteCandidate": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/RoutePlace"
+          },
+          "to": {
+            "$ref": "#/components/schemas/RoutePlace"
+          },
+          "transitionCount": {
+            "type": "integer"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RouteStep"
+            }
+          },
+          "confirmed": {
+            "type": "boolean"
+          },
+          "missingEvidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "provenance": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "transitionCount",
+          "steps",
+          "confirmed",
+          "missingEvidence",
+          "provenance"
+        ]
+      },
+      "RouteResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "building": {
+            "type": "string"
+          },
+          "optimization": {
+            "type": "string"
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RouteCandidate"
+            }
+          },
+          "missingEvidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "blockedSpaces": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "blockedTransitions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "status",
+          "building",
+          "optimization",
+          "candidates",
+          "missingEvidence",
+          "blockedSpaces",
+          "blockedTransitions"
+        ]
+      },
+      "TaskReading": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "capabilityId": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "parameters": {
+            "anyOf": [
+              {
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "creationTime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "runLog": {}
+        },
+        "required": [
+          "id",
+          "capabilityId",
+          "status",
+          "parameters",
+          "creationTime",
+          "runLog"
+        ]
+      },
+      "TaskRequest": {
+        "type": "object",
+        "properties": {
+          "capabilityId": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "parameters": {
+            "type": "object",
+            "maxProperties": 100,
+            "description": "Capability-specific command parameters. Serialized JSON is limited to 16384 characters. Read the capability definition; Plane validates it before dispatch."
+          }
+        },
+        "required": [
+          "capabilityId",
+          "parameters"
+        ]
+      },
+      "TaskSubmission": {
+        "type": "object",
+        "properties": {
+          "taskId": {
+            "type": "integer"
+          },
+          "capabilityId": {
+            "type": "integer"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parameters": {
+            "type": "object"
+          },
+          "source": {
+            "type": "string"
+          },
+          "stateMeaning": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "taskId",
+          "capabilityId",
+          "status",
+          "parameters",
+          "source",
+          "stateMeaning"
+        ]
+      },
+      "SparqlRequest": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "SPARQL text. Prefer bounded SELECT or ASK for discovery."
+          },
+          "graphFormat": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Graph serialization: TURTLE (default), NTRIPLES, JSONLD or RDFXML. Also accepts TTL, NT, JSON-LD, RDF/XML, XML; unknown values fall back to TURTLE."
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "ontology",
+              "archive"
+            ],
+            "default": "ontology",
+            "description": "ontology reads the combined live ontology and historical archive; it also accepts updates to the primary ontology. archive reads the archive dataset only and does not accept updates."
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "SparqlTable": {
+        "type": "object",
+        "description": "Rows follow vars order. Values are strings: literal lexical forms, full resource IRIs, or the string \"null\" for unbound variables. Not the standard SPARQL JSON bindings format.",
+        "properties": {
+          "vars": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "required": [
+          "vars",
+          "rows"
+        ]
+      },
+      "SparqlBoolean": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      "SparqlGraph": {
+        "type": "object",
+        "properties": {
+          "rdf": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rdf",
+          "format"
+        ]
+      },
+      "SparqlResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "timeMs": {
+            "type": "integer"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SparqlTable"
+              },
+              {
+                "$ref": "#/components/schemas/SparqlBoolean"
+              },
+              {
+                "$ref": "#/components/schemas/SparqlGraph"
+              },
+              {
+                "type": "object",
+                "description": "Update acknowledgement; no result fields are guaranteed."
+              }
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "timeMs",
+          "data"
+        ]
+      },
+      "SparqlError": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "error"
+          },
+          "timeMs": {
+            "type": "integer"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "timeMs",
+          "data"
+        ]
+      }
+    }
+  }
+}

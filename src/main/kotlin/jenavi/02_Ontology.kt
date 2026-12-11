@@ -276,7 +276,7 @@ class Ontology(private var model: OntModel) {
         this.model = ModelFactory.createOntologyModel(wrapSpec)
     }
 
-    fun fullResetAndReload(): Long {
+    fun fullResetAndReload(): Long = rwLock.write {
         val t0 = System.currentTimeMillis()
 
         if (OntologyProperties.useTDB) {
@@ -286,9 +286,9 @@ class Ontology(private var model: OntModel) {
         }
 
         clearJenaIoCachesCompat()
-        loadDefaultOntologies(followImports = true)
+        loadDefaultOntologies(followImports = false)
 
-        return System.currentTimeMillis() - t0
+        System.currentTimeMillis() - t0
     }
 
     // =================================================================================================

@@ -27,21 +27,8 @@ class MqttController(
 
     @GetMapping("/start")
     fun start(@RequestParam(defaultValue = "real") target: String): ResponseEntity<String> {
-        // target=experiment: 별도 로컬 브로커(EXP_ 가짜 fleet 전용)에 직접 구독. FROST REST 열거는 건너뛴다.
-        if (target == "experiment") {
-            definitions.loadExperiment()   // 레지스트리(mds 1001..1023) + 정의 적재
-            val expTopics = OntologyProperties.experimentMqttTopics
-            driver.start(
-                broker = OntologyProperties.experimentMqttBroker,
-                topics = expTopics,
-                clientId = OntologyProperties.mqttClientId,
-                qos = OntologyProperties.mqttQos,
-                username = OntologyProperties.mqttUsername,
-                password = OntologyProperties.mqttPassword,
-            )
-            return ResponseEntity.ok(
-                "MQTT ingest 시작됨 [실험]: ${OntologyProperties.experimentMqttBroker} (${expTopics.size} topics)"
-            )
+        if (target != "real") {
+            return ResponseEntity.badRequest().body("target must be real")
         }
         // 실제 레인: FROST에서 MDS 컴포넌트를 읽어 레지스트리(실제 mds id -> op/uom) + 정의 적재.
         // 이게 있어야 엔진이 실제 MDS를 resolve해 Observation을 붙인다.
@@ -83,13 +70,6 @@ class MqttController(
         return ResponseEntity.ok(
             if (on) "온톨로지 반영 시작됨 (윈도우 엔진 ON)" else "온톨로지 반영 중지됨 (OFF)"
         )
-    }
-
-    /** 집계 산출 방식 선택: indexed(IndexPoint) | naive(전체 스캔) | both(비교). */
-    @GetMapping("/mode")
-    fun mode(@RequestParam value: String): ResponseEntity<String> {
-        engine.setMode(value)
-        return ResponseEntity.ok("집계 산출 모드: ${value}")
     }
 
     @GetMapping("/status")
