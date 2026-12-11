@@ -16,6 +16,9 @@ import org.apache.jena.vocabulary.RDFS
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import org.springframework.web.server.ResponseStatusException
+import java.math.BigDecimal
+import java.math.MathContext
+import java.math.RoundingMode
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -108,7 +111,7 @@ class ObservationService(
         if (historical && request.expectedIntervalSeconds == null) limitations += "Expected interval is unspecified; continuity and missing-sample detection are unknown."
         if (request.mode == "assessment") limitations += "items[].assessment.exceedingSamples counts threshold matches in the requested interval. items[].value and time give the latest sample within that interval."
         if (request.mode == "assessment" && request.threshold == null) limitations += "No threshold supplied; risk cannot be assessed."
-        return ObservationResponse(request.mode, now.toString(), from?.toString(), to?.toString(), freshnessLimit, request.expectedIntervalSeconds,
+        val response = ObservationResponse(request.mode, now.toString(), from?.toString(), to?.toString(), freshnessLimit, request.expectedIntervalSeconds,
             observations.collectionStatus().status, items.size, minOf(ordered.size, request.limit),
             ordered.size > request.limit || history.truncated, items.count { it.freshness == "missing" },
             items.count { it.freshness == "stale" }, if (request.mode == "ranking") items.size - rankable.size else 0,
@@ -119,6 +122,32 @@ class ObservationService(
                 )) else row
             }, historyCoverage = if (!historical) null else if (history.truncated) "truncated" else "unverified",
             pageFrom = pageFrom?.toString(), pageTo = pageTo?.toString(), nextFrom = nextFrom)
+        if (request.groupBy == null) return response
+        val groups = rankSpaces(rankable, request.order)
+        return response.copy(items = emptyList(), groupBy = "space", groups = groups.take(request.limit),
+            unplaced = rankable.filter { it.observedSpaces.isEmpty() && it.installedSpaces.isEmpty() }.map { it.name }.distinct().sorted(),
+            returnedFields = minOf(groups.size, request.limit), truncated = groups.size > request.limit,
+            limitations = limitations.drop(1) + "Groups use observed space, falling back to installed space only when no observed space is stored. " +
+                "Each linked space receives the matching sensor fields. Means are ranked before rounding to two decimal places; min and max retain their precision.")
+    }
+
+    private fun rankSpaces(items: List<ObservationItem>, order: String): List<ObservationSpaceGroup> {
+        val groups = items.flatMap { item ->
+            item.observedSpaces.ifEmpty { item.installedSpaces }.map { space -> space to item }
+        }.groupBy { it.first.id }.values.map { members ->
+            val readings = members.map { it.second }
+            val values = readings.map { (it.value as Number).toDouble() }
+            val observed = readings.count { it.observedSpaces.isNotEmpty() }
+            val mean = values.fold(BigDecimal.ZERO) { sum, value -> sum + BigDecimal.valueOf(value) }
+                .divide(BigDecimal.valueOf(values.size.toLong()), MathContext.DECIMAL128).toDouble()
+            ObservationSpaceGroup(members.first().first, mean, values.min(), values.max(), readings.size,
+                ObservationSpaceBasis(observed, readings.size - observed), readings.map { it.name }.sorted(), readings.first().unit!!)
+        }
+        val comparator = if (order == "desc") compareByDescending<ObservationSpaceGroup> { it.mean }
+            else compareBy { it.mean }
+        return groups.sortedWith(comparator.thenBy { it.space.id }).map {
+            it.copy(mean = BigDecimal.valueOf(it.mean).setScale(2, RoundingMode.HALF_UP).toDouble())
+        }
     }
 
     internal fun validateArguments(request: ObservationRequest) {
@@ -148,6 +177,9 @@ class ObservationService(
     }
 
     private fun validate(request: ObservationRequest) {
+        if (request.groupBy != null && (request.groupBy != "space" || request.mode != "ranking")) {
+            bad("groupBy must be space and applies only to ranking")
+        }
         if (request.aggregation != null && request.mode != "aggregate") bad("aggregation requires aggregate mode")
         if (request.mode !in setOf("latest", "ranking", "series", "assessment", "aggregate")) bad("mode must be latest, ranking, series, assessment or aggregate")
         if (request.limit !in 1..100) bad("limit must be between 1 and 100")

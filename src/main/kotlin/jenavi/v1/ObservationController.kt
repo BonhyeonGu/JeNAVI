@@ -1,5 +1,6 @@
 package jenavi.v1
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import jenavi.mcp.McpAliases
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
@@ -36,7 +37,8 @@ data class ObservationRequest(
     val threshold: ObservationThreshold? = null,
     val pageFrom: String? = null,
     val lookbackSeconds: Long? = null,
-    val aggregation: ObservationAggregationRequest? = null
+    val aggregation: ObservationAggregationRequest? = null,
+    val groupBy: String? = null
 )
 
 data class ObservationThreshold(val operator: String, val value: Double, val unit: String, val source: String)
@@ -65,7 +67,16 @@ data class ObservationResponse(
     val limitations: List<String>, val items: List<ObservationItem>,
     val historyCoverage: String? = null,
     val pageFrom: String? = null, val pageTo: String? = null, val nextFrom: String? = null,
-    val aggregation: ObservationAggregation? = null
+    val aggregation: ObservationAggregation? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val groupBy: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val groups: List<ObservationSpaceGroup>? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val unplaced: List<String>? = null
+)
+
+data class ObservationSpaceBasis(val observed: Int, val installed: Int)
+data class ObservationSpaceGroup(
+    val space: ObservationPlace, val mean: Double, val min: Double, val max: Double,
+    val sensorCount: Int, val basis: ObservationSpaceBasis, val sensors: List<String>, val unit: String
 )
 
 data class ObservationAggregationRequest(val bucketSeconds: Long = 60, val groups: List<ObservationGroup> = emptyList())

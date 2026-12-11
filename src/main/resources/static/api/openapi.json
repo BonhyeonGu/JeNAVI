@@ -957,6 +957,7 @@
       "ObservationRequest": {
         "type": "object",
         "properties": {
+          "groupBy": { "enum": ["space", null], "description": "Optional, ranking mode only. Return groups by observed space, falling back to installed space when observed space is absent. limit caps groups." },
           "mode": {
             "type": "string",
             "enum": [
@@ -1450,9 +1451,29 @@
           "method"
         ]
       },
+      "ObservationSpaceGroup": {
+        "type": "object", "required": ["space", "mean", "min", "max", "sensorCount", "basis", "sensors", "unit"],
+        "properties": {
+          "space": { "$ref": "#/components/schemas/ObservationPlace" },
+          "mean": { "type": "number" }, "min": { "type": "number" }, "max": { "type": "number" },
+          "sensorCount": { "type": "integer", "minimum": 1, "description": "Number of contributing sensor fields, using the same latest values as individual ranking." },
+          "basis": { "type": "object", "required": ["observed", "installed"], "properties": {
+            "observed": { "type": "integer", "minimum": 0 },
+            "installed": { "type": "integer", "minimum": 0, "description": "Sensors placed by installed space because no observed space was stored." }
+          } },
+          "sensors": { "type": "array", "items": { "type": "string" } },
+          "unit": { "type": "string" }
+        }
+      },
       "ObservationResponse": {
         "type": "object",
         "properties": {
+          "groupBy": { "const": "space", "description": "Present only for space-grouped ranking." },
+          "groups": {
+            "type": "array", "description": "Present only for space-grouped ranking, with items empty. Ranked by unrounded mean in the requested order, ties by space ID. Means are returned to two decimal places. Incompatible units are rejected.",
+            "items": { "$ref": "#/components/schemas/ObservationSpaceGroup" }
+          },
+          "unplaced": { "type": "array", "items": { "type": "string" }, "description": "Names of rankable sensors with neither observed nor installed space; present only for grouped ranking." },
           "mode": {
             "type": "string"
           },
@@ -1512,6 +1533,7 @@
             "type": "integer"
           },
           "returnedFields": {
+            "description": "Returned sensor-field count, or returned group count for groupBy=space.",
             "type": "integer"
           },
           "truncated": {

@@ -138,8 +138,12 @@ class McpTools(
             fieldFilters + mapOf("maxAgeSeconds" to freshnessLimit)),
         observationTool("rank_observations", "ranking",
             "Rank sensor fields of one metric by their latest value within the last lookbackSeconds. " +
+            "For questions such as which room is hottest, use groupBy=space. The groups report the room mean with min/max; limit caps groups. " +
+            "Grouping uses observed space first; basis.installed counts sensors placed by installed space because no observed space was stored. " +
+            "unplaced lists names with neither space. Incompatible units are reported as a conflict, never averaged. " +
             "Only fresh numeric values with known units are ranked; excludedFromRanking counts the others. Keep freshness and units in the answer.",
             fieldFilters + mapOf(
+                "groupBy" to choice("space").plus("description" to "Return space groups ranked by mean; without this, rank individual sensor fields"),
                 "lookbackSeconds" to integer(1, 86400).plus("description" to "Window in seconds ending now on the server"),
                 "order" to (choice("asc", "desc") + ("default" to "desc"))),
             listOf("metric", "lookbackSeconds")),

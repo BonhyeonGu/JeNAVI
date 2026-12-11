@@ -254,7 +254,9 @@ internal fun markEmpty(name: String, result: ObjectNode): ObjectNode {
         "plan_route" -> "No route matched the request".takeIf { result.path("candidates").isEmpty }
         "list_room_actuators" -> "No actuators are installed in this space".takeIf { result.path("actuators").isEmpty }
         "get_latest_observations" -> "No latest observations matched the scope".takeIf { result.path("items").none { it.hasNonNull("time") } }
-        "rank_observations" -> "No rankable observations in the requested interval".takeIf { result.path("items").isEmpty }
+        "rank_observations" -> if (result.path("groupBy").asText() == "space") {
+            "No rankable observations have an observed or installed space".takeIf { result.path("groups").isEmpty }
+        } else "No rankable observations in the requested interval".takeIf { result.path("items").isEmpty }
         "get_observation_series" -> "No observations in the returned interval".takeIf {
             !result.path("truncated").asBoolean() && result.path("items").none { it.hasNonNull("time") }
         }

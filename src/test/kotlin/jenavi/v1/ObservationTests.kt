@@ -49,9 +49,99 @@ class ObservationTests {
             assertTrue(result.items[0].installedSpaces.isEmpty())
             assertEquals(room, result.items[0].observedSpaces.single().id)
             assertEquals("Test room", result.items[0].observedSpaces.single().name)
+            val json = mapper.valueToTree<com.fasterxml.jackson.databind.JsonNode>(result)
+            assertTrue(listOf("groupBy", "groups", "unplaced").none { json.has(it) })
             val scoped = fixture.service.query(ObservationRequest(space = room))
             assertEquals(3, scoped.matchedFields)
             assertTrue(scoped.items.first { it.thing.endsWith("(1)") }.observedSpaces.isEmpty())
+        } finally { fixture.ontology.ontologyModel.close(); fixture.archive.close() }
+    }
+
+    @Test
+    fun `space ranking groups the latest readings from the six sensor snapshot`() {
+        val fixture = fixture()
+        try {
+            val server = "urn:test:server"
+            val monitoring = "urn:test:monitoring"
+            val testRoom = "urn:test:indoor-test"
+            fixture.ontology.writeTx { model ->
+                for ((id, name) in mapOf(server to "서버실", monitoring to "모니터룸1", testRoom to "실내테스트실")) {
+                    model.createResource(id).addProperty(RDFS.label, name)
+                }
+            }
+            val time = now.minusSeconds(10)
+            addStream(fixture, 1, "°C", 25.01, time, installedRoom = monitoring, name = "IEQ3")
+            addStream(fixture, 2, "°C", 24.34, time, measuredRoom = server, name = "SERVER_ROOM_WHT")
+            addStream(fixture, 3, "°C", 23.36, time, measuredRoom = monitoring, installedRoom = server, name = "MONITORING_ROOM_WHT")
+            addStream(fixture, 4, "°C", 20.10, time, installedRoom = monitoring, name = "IEQ2")
+            addStream(fixture, 5, "°C", 19.70, time, installedRoom = monitoring, name = "IEQ1")
+            addStream(fixture, 6, "°C", 15.20, time, measuredRoom = testRoom, name = "TESTROOM_DDS-200")
+
+            val request = ObservationRequest(mode = "ranking", metric = metric, groupBy = "space")
+            val result = fixture.service.query(request)
+            val groups = result.groups!!
+            assertEquals(listOf(server, monitoring, testRoom), groups.map { it.space.id })
+            assertEquals(listOf("서버실", "모니터룸1", "실내테스트실"), groups.map { it.space.name })
+            assertEquals(listOf(24.34, 22.04, 15.20), groups.map { it.mean })
+            assertEquals(listOf(1, 4, 1), groups.map { it.sensorCount })
+            val monitor = groups[1]
+            assertEquals(19.70, monitor.min)
+            assertEquals(25.01, monitor.max)
+            assertEquals(1, monitor.basis.observed)
+            assertEquals(3, monitor.basis.installed)
+            assertEquals(setOf("IEQ1", "IEQ2", "IEQ3", "MONITORING_ROOM_WHT"), monitor.sensors.toSet())
+            assertEquals("°C", monitor.unit)
+            assertEquals(3, result.returnedFields)
+            assertFalse(result.truncated)
+            assertTrue(result.items.isEmpty())
+
+            val hottest = fixture.service.query(request.copy(limit = 1))
+            assertEquals(server, hottest.groups!!.single().space.id)
+            assertTrue(hottest.truncated)
+            val coldest = fixture.service.query(request.copy(order = "asc", limit = 1))
+            assertEquals(testRoom, coldest.groups!!.single().space.id)
+        } finally { fixture.ontology.ontologyModel.close(); fixture.archive.close() }
+    }
+
+    @Test
+    fun `space ranking lists only fresh rankable sensors with neither space as unplaced`() {
+        val fixture = fixture()
+        try {
+            addStream(fixture, 1, "°C", 26.0, now.minusSeconds(10), installedRoom = null, name = "Unlinked sensor")
+            addStream(fixture, 2, "°C", 99.0, now.minusSeconds(600), installedRoom = null, name = "Stale sensor")
+            addStream(fixture, 3, "K", 300.15, now.minusSeconds(10), measuredRoom = room)
+            addStream(fixture, 4, "°C", 25.0, now.minusSeconds(10))
+
+            val result = fixture.service.query(ObservationRequest(mode = "ranking", metric = metric, groupBy = "space", limit = 1))
+            assertEquals(listOf("Unlinked sensor"), result.unplaced)
+            assertEquals(1, result.excludedFromRanking)
+            assertEquals(26.0, result.groups!!.single().mean)
+            assertFalse(result.truncated)
+        } finally { fixture.ontology.ontologyModel.close(); fixture.archive.close() }
+    }
+
+    @Test
+    fun `space ranking averages large finite values without overflowing`() {
+        val fixture = fixture()
+        try {
+            addStream(fixture, 1, "°C", 1e308, now.minusSeconds(10))
+            addStream(fixture, 2, "°C", 1e308, now.minusSeconds(10))
+            val result = fixture.service.query(ObservationRequest(mode = "ranking", metric = metric, groupBy = "space"))
+            assertEquals(1e308, result.groups!!.single().mean)
+        } finally { fixture.ontology.ontologyModel.close(); fixture.archive.close() }
+    }
+
+    @Test
+    fun `space ranking reports incompatible units and rejects unsupported grouping requests`() {
+        val fixture = fixture()
+        try {
+            addStream(fixture, 1, "°C", 24.0, now.minusSeconds(10))
+            addStream(fixture, 2, "ppm", 600.0, now.minusSeconds(10))
+            val request = ObservationRequest(mode = "ranking", metric = metric, groupBy = "space")
+            val conflict = assertThrows(ResponseStatusException::class.java) { fixture.service.query(request) }
+            assertTrue(conflict.reason.orEmpty().contains("incompatible units"))
+            assertThrows(ResponseStatusException::class.java) { fixture.service.query(request.copy(groupBy = "floor")) }
+            assertThrows(ResponseStatusException::class.java) { fixture.service.query(request.copy(mode = "latest")) }
         } finally { fixture.ontology.ontologyModel.close(); fixture.archive.close() }
     }
 
@@ -272,13 +362,16 @@ class ObservationTests {
         return Fixture(ontology, service, latest, archive)
     }
 
-    private fun addStream(fixture: Fixture, id: Int, unit: String, value: Double, time: Instant, measuredRoom: String? = null) {
+    private fun addStream(
+        fixture: Fixture, id: Int, unit: String, value: Double, time: Instant, measuredRoom: String? = null,
+        installedRoom: String? = if (measuredRoom == null) room else null, name: String = "Sensor $id",
+    ) {
         fixture.ontology.writeTx { model ->
             val thing = model.createResource("$base/Things($id)")
                 .addProperty(RDF.type, model.createResource(sta + "Thing"))
-                .addProperty(model.createProperty(sta + "name"), "Sensor $id")
+                .addProperty(model.createProperty(sta + "name"), name)
             model.createResource(room).addProperty(RDFS.label, "Test room")
-            if (measuredRoom == null) thing.addProperty(model.createProperty("https://paper.9bon.org/ontologies/citylink/1.0#locatedInCityObject"), model.createResource(room))
+            if (installedRoom != null) thing.addProperty(model.createProperty("https://paper.9bon.org/ontologies/citylink/1.0#locatedInCityObject"), model.createResource(installedRoom))
             val stream = model.createResource("$base/Datastreams($id)")
                 .addProperty(RDF.type, model.createResource(sta + "Datastream"))
                 .addProperty(model.createProperty(sta + "thing"), thing)

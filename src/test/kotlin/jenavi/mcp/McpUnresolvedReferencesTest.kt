@@ -183,6 +183,34 @@ class McpUnresolvedReferencesTest {
     }
 
     @Test
+    fun `space ranking exposes groups with compact IDs and preserves ungrouped output`() {
+        val arguments = mapOf("metric" to "temperature", "lookbackSeconds" to 300)
+        val grouped = payload("rank_observations", arguments + ("groupBy" to "space"))
+        assertNotEquals("empty", grouped.path("status").asText())
+        assertEquals(room, grouped.at("/groups/0/space/id").asText())
+        assertEquals(20.0, grouped.at("/groups/0/mean").asDouble())
+        assertEquals(1, grouped.at("/groups/0/basis/installed").asInt())
+        assertEquals("Temperature sensor", grouped.at("/groups/0/sensors/0").asText())
+        assertTrue(grouped.path("unplaced").isEmpty)
+        assertEquals("space", grouped.at("/reuseHint/arguments/groupBy").asText())
+
+        val ungrouped = payload("rank_observations", arguments)
+        assertEquals(1, ungrouped.path("items").size())
+        assertFalse(ungrouped.has("groups"))
+        assertFalse(ungrouped.has("unplaced"))
+        assertFalse(ungrouped.has("groupBy"))
+        assertTrue(call("rank_observations", arguments + ("groupBy" to "thing")).path("isError").asBoolean())
+
+        model.getResource(McpAliases.expand(thing)).removeAll(
+            model.getProperty("https://paper.9bon.org/ontologies/citylink/1.0#locatedInCityObject"))
+        val unplaced = payload("rank_observations", arguments + ("groupBy" to "space"))
+        assertEquals("empty", unplaced.path("status").asText())
+        assertEquals("No rankable observations have an observed or installed space", unplaced.path("reason").asText())
+        assertTrue(unplaced.path("groups").isEmpty)
+        assertEquals(listOf("Temperature sensor"), unplaced.path("unplaced").map { it.asText() })
+    }
+
+    @Test
     fun `graph and geometry inputs use unresolved reference results`() {
         val calls = listOf(
             Triple("describe_entity", mapOf("id" to "urn:no-entity"), setOf("id")),
