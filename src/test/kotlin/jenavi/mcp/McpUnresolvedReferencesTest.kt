@@ -10,6 +10,7 @@ import jenavi.city.CityRepository
 import jenavi.city.CityService
 import jenavi.spatial.ProximityService
 import jenavi.spatial.SurfaceService
+import jenavi.spatial.SurfaceController
 import jenavi.sta.StaCollectionStatus
 import jenavi.sta.StaLatestObservation
 import jenavi.sta.StaObservationRdf
@@ -29,6 +30,7 @@ import org.mockito.Mockito
 import org.springframework.http.MediaType
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
 import org.springframework.test.web.servlet.setup.MockMvcBuilders
 import java.io.StringReader
@@ -208,6 +210,36 @@ class McpUnresolvedReferencesTest {
         assertEquals("No rankable observations have an observed or installed space", unplaced.path("reason").asText())
         assertTrue(unplaced.path("groups").isEmpty)
         assertEquals(listOf("Temperature sensor"), unplaced.path("unplaced").map { it.asText() })
+    }
+
+    @Test
+    fun `surface measurement accepts compact batch building IDs and preserves list output`() {
+        val result = payload("list_surfaces", mapOf("mode" to "measure", "entityIds" to listOf(cityModelId), "sortBy" to "volume"))
+        assertEquals("measure", result.path("mode").asText())
+        assertEquals(cityModelId, result.at("/items/0/id").asText())
+        assertEquals(50.0, result.at("/items/0/area").asDouble())
+        assertTrue(result.at("/items/0/volume").isNull)
+        assertFalse(result.at("/items/0/closed").asBoolean())
+        assertEquals("m²", result.path("areaUnit").asText())
+        assertEquals("m³", result.path("volumeUnit").asText())
+        assertFalse(payload("list_surfaces", mapOf("building" to datasetId)).has("mode"))
+
+        val unresolved = payload("list_surfaces", mapOf("mode" to "measure", "entityIds" to listOf("$cityModelId#missing")))
+        assertEquals("unresolved", unresolved.path("status").asText())
+        assertEquals("entityIds[0]", unresolved.at("/unresolved/0/field").asText())
+        for (arguments in listOf(
+            mapOf("entityIds" to listOf(cityModelId)),
+            mapOf("mode" to "measure", "entityIds" to emptyList<String>()),
+            mapOf("mode" to "measure", "entityIds" to List(51) { cityModelId }),
+            mapOf("mode" to "measure", "entityIds" to listOf(cityModelId), "entityId" to room),
+            mapOf("mode" to "measure", "entityId" to room, "cursor" to "unused"),
+        )) assertTrue(call("list_surfaces", arguments).path("isError").asBoolean())
+
+        val mvc = MockMvcBuilders.standaloneSetup(SurfaceController(SurfaceService(ontology, cities))).build()
+        val response = mvc.perform(get("/api/v1/spatial/surfaces")
+            .param("mode", "measure").param("entityIds", cityModelId).param("sortBy", "volume"))
+            .andExpect(status().isOk).andReturn().response.contentAsString
+        assertEquals(50.0, mapper.readTree(response).at("/items/0/area").asDouble())
     }
 
     @Test

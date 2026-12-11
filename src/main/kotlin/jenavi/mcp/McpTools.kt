@@ -194,13 +194,21 @@ class McpTools(
                 "limit" to (integer(1, 50) + ("description" to "Maximum total rows; defaults to the number of originIds, or 5 for one origin"))
             )
         ) { args -> proximity.nearby(decode(args, ProximityRequest::class.java)) },
-        tool("list_surfaces", "Page through MultiSurface geometry. Pass exactly one of entityId (direct geometry of any RDF entity, such as a room, wall or window) " +
+        tool("list_surfaces", "Page through MultiSurface geometry in mode=list (default). Pass exactly one of entityId (direct geometry of any RDF entity, such as a room, wall or window) " +
             "or building (building and its exterior boundary surfaces). Use IDs from find_entities or describe_entity. " +
             "Without geometryId, returns surface IDs. Pass one returned ID as geometryId to page its complete polygon rings, including holes. " +
             "When asked for the next page, pass nextCursor as cursor with the same entityId or building and geometryId. A null nextCursor marks the end. " +
-            "The presence of these surfaces does not establish a closed solid.",
+            "Use mode=measure to compare area and volume of many entities in one call, for example all buildings from find_entities type=building. " +
+            "Pass entityIds for a batch: CityModel IDs use building exterior surfaces; other IDs use direct geometry. " +
+            "Area is in square metres; volume is in cubic metres and null unless the geometry forms a consistently oriented closed shell. " +
+            "Stored Dimensions.Area and Dimensions.Volume attributes are labelled stored values; missing stored units remain unknown. " +
+            "Measure mode returns all selected entities and does not paginate.",
             mapOf("building" to string("Canonical building dataset ID, name, CityGML model ID or IndoorGML ID (case-insensitive)"),
                 "entityId" to string("RDF entity ID, such as a room, wall or window ID. Use instead of building."),
+                "entityIds" to (ids("Measure 1-50 entity IDs; use instead of entityId or building") + mapOf("minItems" to 1, "maxItems" to 50)),
+                "mode" to (choice("list", "measure") + ("default" to "list")),
+                "sortBy" to (choice("area", "volume") + ("default" to "area")),
+                "order" to (choice("asc", "desc") + ("default" to "desc")),
                 "geometryId" to string("Optional MultiSurface ID from this tool"),
                 "cursor" to string("Opaque nextCursor from the preceding page with the same selection"),
                 "limit" to integer(1, 20, 5))
@@ -278,7 +286,7 @@ class McpTools(
                 listOf("thing", "metric", "building", "floor", "space")
             "plan_route" -> listOf("building", "from", "to", "blockedSpaces", "blockedTransitions")
             "find_nearby" -> listOf("originId", "originIds", "targetIds", "building")
-            "list_surfaces" -> listOf("geometryId", "building", "entityId")
+            "list_surfaces" -> listOf("geometryId", "building", "entityId", "entityIds")
             "list_room_actuators" -> listOf("space")
             else -> return arguments
         }

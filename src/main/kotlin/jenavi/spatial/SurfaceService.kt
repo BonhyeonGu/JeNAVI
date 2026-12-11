@@ -1,10 +1,13 @@
 package jenavi.spatial
 
 import com.fasterxml.jackson.annotation.JsonInclude
+import com.fasterxml.jackson.annotation.JsonSetter
+import com.fasterxml.jackson.annotation.Nulls
 import jenavi.Ontology
 import jenavi.city.CityBuildingParts
 import jenavi.city.CityRepository
 import jenavi.city.CityService
+import jenavi.sta.StaObservationRdf
 import jenavi.v1.EmptyMatchException
 import jenavi.v1.UnresolvedReference
 import jenavi.v1.UnresolvedReferencesException
@@ -24,23 +27,38 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentHashMap
 
 data class SurfaceRequest(
     val building: String? = null, val geometryId: String? = null, val cursor: String? = null,
     val limit: Int = 5, val entityId: String? = null,
+    val mode: String = "list",
+    @param:JsonSetter(contentNulls = Nulls.FAIL) val entityIds: List<String>? = null,
+    val sortBy: String = "area", val order: String = "desc",
 )
 data class SurfaceReference(val id: String, val sourceId: String)
 data class SurfacePolygon(val index: Int, val rings: List<List<List<Double>>>)
 data class SurfacePage<T>(
     val building: String?, val geometryId: String?, val items: List<T>, val nextCursor: String?, val crs: String? = null,
     @get:JsonInclude(JsonInclude.Include.NON_NULL) val entityId: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val mode: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val areaUnit: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val volumeUnit: String? = null,
 )
+data class StoredMeasurementAttribute(val name: String, val value: String, val unit: String?, val source: String = "stored")
+data class EntityMeasurement(val id: String, val name: String, val area: Double?, val volume: Double?,
+    val closed: Boolean, val volumeReason: String?, val attributes: List<StoredMeasurementAttribute>)
 
 @Service
 class SurfaceService(private val ontology: Ontology, private val city: CityService) {
+    private data class MeasurementKey(val revision: Long, val id: String, val exterior: Boolean)
+    private val measurements = ConcurrentHashMap<MeasurementKey, EntityMeasurement>()
+    init { ontology.onRdfReload { measurements.clear() } }
+
     fun list(request: SurfaceRequest): SurfacePage<*> {
         val (building, geometryId, _, limit, entityId) = request
         val (scope, position) = validateArguments(request)
+        if (request.mode == "measure") return measure(request)
         val cityModel = building?.let { city.resolveBuildingReference(it).cityModelUri }
         return ontology.readTx { graph ->
             val model = graph.baseModel
@@ -71,6 +89,86 @@ class SurfaceService(private val ontology: Ontology, private val city: CityServi
                 polygons(model, request, scope, offset)
             }
         }
+    }
+
+    private fun measure(request: SurfaceRequest): SurfacePage<EntityMeasurement> {
+        val building = request.building?.let { city.resolveBuildingReference(it) }
+        val revision = ontology.rdfRevision
+        return ontology.readTx { graph ->
+            val model = graph.baseModel
+            val ids = request.entityIds ?: listOfNotNull(request.entityId ?: building?.cityModelUri ?: building?.indoorUri)
+            val unresolved = ids.mapIndexedNotNull { index, id ->
+                if (model.containsResource(model.getResource(id))) null else UnresolvedReference(
+                    if (request.entityIds != null) "entityIds[$index]" else "entityId", id, emptyList())
+            }
+            if (unresolved.isNotEmpty()) throw UnresolvedReferencesException(unresolved)
+            val rows = ids.distinct().map { id ->
+                val exterior = request.building != null || request.entityIds != null && model.contains(
+                    model.getResource(id), RDF.type, model.getResource(CityRepository.CITY_CORE + "CityModel"))
+                val key = MeasurementKey(revision, id, exterior)
+                measurements[key] ?: run {
+                    val refs = if (request.building != null && building?.cityModelUri == null) emptyList() else
+                        references(model, if (exterior) id else null, if (exterior) null else id, limit = Int.MAX_VALUE)
+                    val polygons = mutableListOf<Polygon>()
+                    var reason: String? = null
+                    for (reference in refs) {
+                        val values = model.listObjectsOfProperty(model.getResource(reference.id), model.createProperty(GEO + "asWKT"))
+                        val wkts = try { values.toList() } finally { values.close() }
+                        val geometry = wkts.singleOrNull()?.takeIf { it.isLiteral }?.asLiteral()?.string?.let(SpatialGeometry::parse)
+                        if (geometry !is Polygon && geometry !is MultiPolygon) {
+                            reason = "MultiSurface has no unambiguous supported polygon geometry or CRS"
+                            break
+                        }
+                        for (index in 0 until geometry.numGeometries) polygons += geometry.getGeometryN(index) as Polygon
+                    }
+                    val result = if (reason == null) SurfaceMeasurement.measure(polygons)
+                        else GeometryMeasurement(null, null, false, reason)
+                    EntityMeasurement(id, measurementName(model, id), result.area, result.volume, result.closed,
+                        result.volumeReason, storedAttributes(model, id)).also { row ->
+                        if (ontology.rdfRevision == revision) {
+                            measurements[key] = row
+                            if (ontology.rdfRevision != revision) measurements.remove(key)
+                        }
+                    }
+                }
+            }
+            val value: (EntityMeasurement) -> Double? = if (request.sortBy == "volume") ({ it.volume }) else ({ it.area })
+            val comparator = Comparator<EntityMeasurement> { left, right ->
+                val a = value(left)
+                val b = value(right)
+                when { a == null && b == null -> 0; a == null -> 1; b == null -> -1
+                    request.order == "desc" -> b.compareTo(a); else -> a.compareTo(b) }
+            }.thenBy { it.id }
+            SurfacePage(request.building, null, rows.sortedWith(comparator), null, "EPSG:5186", request.entityId,
+                mode = "measure", areaUnit = "m²", volumeUnit = "m³")
+        }
+    }
+
+    private fun measurementName(model: Model, id: String): String {
+        val entity = model.getResource(id)
+        for (predicate in listOf(StaObservationRdf.NS + "name", "http://www.w3.org/2000/01/rdf-schema#label", "http://www.w3.org/2004/02/skos/core#altLabel")) {
+            entity.getProperty(model.getProperty(predicate))?.`object`?.takeIf { it.isLiteral }?.asLiteral()?.string?.let { return it }
+        }
+        return entity.localName ?: id
+    }
+
+    private fun storedAttributes(model: Model, id: String): List<StoredMeasurementAttribute> {
+        val attributes = model.listObjectsOfProperty(model.getResource(id), model.getProperty(CityRepository.CITY_CORE + "AbstractCityObject.abstractGenericAttribute"))
+        val nodes = try { attributes.toList() } finally { attributes.close() }
+        val generics = CityRepository.CITY_CORE.substringBeforeLast('/') + "/generics#"
+        return nodes.filter { it.isResource }.flatMap { node ->
+            val statements = node.asResource().listProperties()
+            val properties = try { statements.toList() } finally { statements.close() }
+            val names = properties.filter { it.predicate.uri in setOf("http://www.w3.org/2004/02/skos/core#altLabel",
+                "http://www.w3.org/2004/02/skos/core#prefLabel", "http://www.w3.org/2000/01/rdf-schema#label") }
+                .mapNotNull { it.`object`.takeIf { value -> value.isLiteral }?.asLiteral()?.string }
+                .filter { it in setOf("Dimensions.Area", "Dimensions.Volume") }.distinct()
+            val units = properties.filter { it.predicate.uri in setOf(generics + "MeasureAttribute.uom",
+                "http://qudt.org/schema/qudt/unit", "http://www.ontology-of-units-of-measure.org/resource/om-2/hasUnit") }
+                .map { if (it.`object`.isLiteral) it.string else it.`object`.toString() }.distinct().ifEmpty { listOf(null) }
+            val values = properties.filter { it.predicate.uri.startsWith(generics) && it.predicate.uri.endsWith(".value") && it.`object`.isLiteral }
+            names.flatMap { name -> values.flatMap { value -> units.map { unit -> StoredMeasurementAttribute(name, value.string, unit) } } }
+        }.distinct().sortedWith(compareBy<StoredMeasurementAttribute> { it.name }.thenBy { it.value }.thenBy { it.unit })
     }
 
     private fun references(model: Model, cityModel: String?, entityId: String?, after: String? = null,
@@ -155,10 +253,18 @@ class SurfaceService(private val ontology: Ontology, private val city: CityServi
 
         internal fun validateArguments(request: SurfaceRequest): Pair<String, String?> {
             val (building, geometryId, cursor, limit, entityId) = request
-            requireValid((building != null) xor (entityId != null), "Supply exactly one of building or entityId")
+            requireValid(request.mode in setOf("list", "measure"), "mode must be list or measure")
+            requireValid(listOf(building, entityId, request.entityIds).count { it != null } == 1, "Supply exactly one of building, entityId or entityIds")
             requireValid(building == null || building.isNotBlank() && building.length <= ID_LIMIT,
                 "building must contain 1 to $ID_LIMIT characters")
             requireValid(entityId == null || validIri(entityId), "entityId must be an absolute RDF IRI")
+            requireValid(request.sortBy in setOf("area", "volume") && request.order in setOf("asc", "desc"), "Invalid measurement sortBy or order")
+            if (request.mode == "measure") {
+                requireValid(geometryId == null && cursor == null, "geometryId and cursor apply only to list mode")
+                request.entityIds?.let { ids -> requireValid(ids.size in 1..50 && ids.all(::validIri), "entityIds must contain 1 to 50 absolute RDF IRIs") }
+                return "" to null
+            }
+            requireValid(request.entityIds == null, "entityIds requires measure mode")
             requireValid(limit in 1..20, "limit must be between 1 and 20")
             requireValid(geometryId == null || validIri(geometryId), "geometryId must be an absolute RDF IRI")
             val selection = building ?: "\u0000entity\u0000$entityId"

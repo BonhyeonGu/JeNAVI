@@ -9,10 +9,14 @@ import org.apache.jena.ontology.OntModelSpec
 import org.apache.jena.rdf.model.Model
 import org.apache.jena.rdf.model.ModelFactory
 import org.apache.jena.vocabulary.RDF
+import org.apache.jena.vocabulary.RDFS
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import org.springframework.http.HttpStatus
 import org.springframework.web.server.ResponseStatusException
+import java.nio.file.Files
+import java.nio.file.Path
 
 class SurfaceServiceTest {
     private val geo = "http://www.opengis.net/ont/geosparql#"
@@ -158,4 +162,120 @@ class SurfaceServiceTest {
             }.statusCode)
         }
     }
+
+    @Test fun `volume sorting keeps open entities last in either order`() = fixture { model, service ->
+        surface(model, "urn:a-open", "urn:open-geometry")
+        surface(model, "urn:small", "urn:small-geometry", cube(1))
+        surface(model, "urn:large", "urn:large-geometry", cube(2))
+        val request = SurfaceRequest(mode = "measure", entityIds = listOf("urn:a-open", "urn:small", "urn:large"),
+            sortBy = "volume")
+        val descending = service.list(request).items.map { it as EntityMeasurement }
+        assertEquals(listOf("urn:large", "urn:small", "urn:a-open"), descending.map { it.id })
+        assertEquals(listOf(8.0, 1.0, null), descending.map { it.volume })
+        assertEquals(listOf(true, true, false), descending.map { it.closed })
+        assertEquals(listOf("urn:small", "urn:large", "urn:a-open"),
+            service.list(request.copy(order = "asc")).items.map { (it as EntityMeasurement).id })
+    }
+
+    @Test fun `building measurement includes exterior surfaces and entity measurement uses direct geometry`() = fixture { model, service ->
+        dataset(model)
+        val cityModelId = "https://example.org/building_pre#model"
+        val root = building(model)
+        val wall = model.createResource("urn:exterior").addProperty(RDF.type, model.createResource(bldg + "WallSurface"))
+        root.addProperty(model.createProperty(bldg + "AbstractBuilding.boundedBy"), wall)
+        root.addProperty(model.createProperty(bldg + "AbstractBuilding.interiorRoom"), model.getResource("urn:room"))
+        surface(model, root.uri, "urn:building-geometry")
+        surface(model, "urn:exterior", "urn:exterior-geometry")
+        surface(model, "urn:room", "urn:room-geometry")
+        surface(model, cityModelId, "urn:model-geometry")
+
+        val exterior = service.list(SurfaceRequest(building = "building", mode = "measure")).items.single() as EntityMeasurement
+        val direct = service.list(SurfaceRequest(entityId = cityModelId, mode = "measure")).items.single() as EntityMeasurement
+        val batch = service.list(SurfaceRequest(entityIds = listOf(cityModelId, root.uri), mode = "measure"))
+            .items.map { it as EntityMeasurement }
+        assertEquals(16.0, exterior.area)
+        assertEquals(8.0, direct.area)
+        assertEquals(mapOf(cityModelId to 16.0, root.uri to 8.0), batch.associate { it.id to it.area })
+    }
+
+    @Test fun `stored dimensions retain their values and units separately from geometry`() = fixture { model, service ->
+        val id = "urn:window"
+        val window = model.createResource(id).addProperty(RDFS.label, "South window")
+        surface(model, id, "urn:window-geometry")
+        val generic = CityRepository.CITY_CORE.substringBeforeLast('/') + "/generics#"
+        val attribute = model.createProperty(CityRepository.CITY_CORE + "AbstractCityObject.abstractGenericAttribute")
+        window.addProperty(attribute, model.createResource()
+            .addProperty(RDFS.label, "Dimensions.Area")
+            .addProperty(model.createProperty(generic + "MeasureAttribute.value"), "12.5")
+            .addProperty(model.createProperty(generic + "MeasureAttribute.uom"), "ft²"))
+        window.addProperty(attribute, model.createResource()
+            .addProperty(RDFS.label, "Dimensions.Volume")
+            .addProperty(model.createProperty(generic + "DoubleAttribute.value"), "0.4"))
+        window.addProperty(attribute, model.createResource()
+            .addProperty(RDFS.label, "Dimensions.Length")
+            .addProperty(model.createProperty(generic + "DoubleAttribute.value"), "10"))
+
+        val row = service.list(SurfaceRequest(entityId = id, mode = "measure")).items.single() as EntityMeasurement
+        assertEquals("South window", row.name)
+        assertEquals(8.0, row.area)
+        assertNull(row.volume)
+        assertEquals(listOf(StoredMeasurementAttribute("Dimensions.Area", "12.5", "ft²", "stored"),
+            StoredMeasurementAttribute("Dimensions.Volume", "0.4", null, "stored")), row.attributes)
+    }
+
+    @Test fun `RDF loading invalidates cached measurements`(@TempDir temp: Path) {
+        val model = ModelFactory.createOntologyModel(OntModelSpec.OWL_MEM)
+        try {
+            val ontology = Ontology(model)
+            val service = SurfaceService(ontology, CityService(CityRepository(ontology)))
+            val entity = "urn:building"
+            surface(model, entity, "urn:initial-geometry")
+            val request = SurfaceRequest(entityId = entity, mode = "measure")
+            fun measure() = service.list(request).items.single() as EntityMeasurement
+            fun addSurface(name: String): Path = Files.writeString(temp.resolve("$name.ttl"), """
+                <$entity> <${geo}hasGeometry> <urn:$name> .
+                <urn:$name> a <${gml}MultiSurface> ;
+                    <${geo}asWKT> "<http://www.opengis.net/def/crs/EPSG/0/5186> $simple" .
+            """.trimIndent())
+
+            val initial = measure()
+            assertEquals(8.0, initial.area)
+            assertSame(initial, measure())
+            assertEquals(1, ontology.readRDF(addSurface("loaded-geometry").toString()))
+            assertEquals(16.0, measure().area)
+            val loaded = ontology.loadOntologiesFrom(listOf(addSurface("imported-geometry").toString()), followImports = false)
+            assertEquals(0, loaded.failed)
+            assertEquals(24.0, measure().area)
+        } finally { model.close() }
+    }
+
+    @Test fun `measure requires one selection with bounded IDs and no paging arguments`() = fixture { _, service ->
+        val request = SurfaceRequest(mode = "measure", entityIds = listOf("urn:building"))
+        for (invalid in listOf(
+            request.copy(entityIds = null),
+            request.copy(entityIds = emptyList()),
+            request.copy(entityIds = List(51) { "urn:building:$it" }),
+            request.copy(entityIds = listOf("relative")),
+            request.copy(building = "building"),
+            request.copy(entityId = "urn:building"),
+            request.copy(mode = "list"),
+            request.copy(geometryId = "urn:surface"),
+            request.copy(cursor = "cursor"),
+            request.copy(sortBy = "name"),
+            request.copy(order = "oldest")
+        )) {
+            assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException::class.java) {
+                service.list(invalid)
+            }.statusCode)
+        }
+    }
+
+    private fun cube(s: Int): String = """MULTIPOLYGON Z (
+        ((0 0 0,0 $s 0,$s $s 0,$s 0 0,0 0 0)),
+        ((0 0 $s,$s 0 $s,$s $s $s,0 $s $s,0 0 $s)),
+        ((0 0 0,$s 0 0,$s 0 $s,0 0 $s,0 0 0)),
+        (($s 0 0,$s $s 0,$s $s $s,$s 0 $s,$s 0 0)),
+        (($s $s 0,0 $s 0,0 $s $s,$s $s $s,$s $s 0)),
+        ((0 $s 0,0 0 0,0 0 $s,0 $s $s,0 $s 0))
+    )""".trimIndent()
 }

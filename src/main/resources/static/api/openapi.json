@@ -295,17 +295,21 @@
       "get": {
         "operationId": "listSurfaces",
         "tags": ["Spatial"],
-        "summary": "Page through entity MultiSurfaces or complete polygons",
-        "description": "Supply exactly one of entityId or building. entityId returns MultiSurfaces directly linked by geo:hasGeometry to any RDF entity, regardless of its class. building traverses building exterior geometry. Supply a returned geometryId to read complete polygons, including interior rings. Pass nextCursor unchanged with the same entity or building and geometryId to continue. Null marks the final page. These surfaces require closure and topology checks before volume calculation.",
+        "summary": "List or measure entity MultiSurfaces",
+        "description": "Supply exactly one of entityId, building or entityIds. List mode (default) pages direct entity geometry or building exterior surfaces. Supply geometryId to page complete polygons; continue with nextCursor. Measure mode returns all selected entities in one call, without pagination; batch CityModel IDs use building exterior surfaces and other IDs use direct geometry. Area is square metres including Z where present and subtracting holes. Volume is cubic metres only for a consistently oriented closed shell, otherwise null with volumeReason. Stored dimensions retain their units or null. Measurements are cached until RDF reload.",
         "parameters": [
-          { "name": "entityId", "in": "query", "description": "Full RDF entity IRI, or its compact MCP identifier, whose directly linked MultiSurfaces are requested. Supply exactly one of entityId or building.", "schema": { "type": "string", "format": "uri", "minLength": 1, "maxLength": 2048 } },
-          { "name": "building", "in": "query", "description": "Canonical building dataset ID, name, CityGML model ID or IndoorGML ID (case-insensitive). Supply exactly one of entityId or building.", "schema": { "type": "string", "minLength": 1, "maxLength": 2048 } },
+          { "name": "mode", "in": "query", "schema": { "enum": ["list", "measure"], "default": "list" } },
+          { "name": "entityIds", "in": "query", "description": "Measure mode only: entity IDs, including CityModel IDs returned by building discovery. Use instead of entityId or building.", "schema": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "string" } } },
+          { "name": "sortBy", "in": "query", "description": "Measurement sort key; unavailable values go last in either order.", "schema": { "enum": ["area", "volume"], "default": "area" } },
+          { "name": "order", "in": "query", "schema": { "enum": ["asc", "desc"], "default": "desc" } },
+          { "name": "entityId", "in": "query", "description": "Full RDF entity IRI, or its compact MCP identifier, whose directly linked MultiSurfaces are requested. Use instead of building or entityIds.", "schema": { "type": "string", "format": "uri", "minLength": 1, "maxLength": 2048 } },
+          { "name": "building", "in": "query", "description": "Canonical building dataset ID, name, CityGML model ID or IndoorGML ID (case-insensitive). Use instead of entityId or entityIds.", "schema": { "type": "string", "minLength": 1, "maxLength": 2048 } },
           { "name": "geometryId", "in": "query", "description": "Geometry identifier returned by this endpoint. Selects polygon pages.", "schema": { "type": "string" } },
           { "name": "cursor", "in": "query", "description": "Opaque continuation token bound to the entity or building and geometry selection.", "schema": { "type": "string" } },
-          { "name": "limit", "in": "query", "description": "Maximum surfaces or complete polygons per page. Polygon pages may yield fewer items to keep the page within 1500 coordinate positions.", "schema": { "type": "integer", "minimum": 1, "maximum": 20, "default": 5 } }
+          { "name": "limit", "in": "query", "description": "List mode only: maximum surfaces or complete polygons per page. Polygon pages may yield fewer items to keep the page within 1500 coordinate positions.", "schema": { "type": "integer", "minimum": 1, "maximum": 20, "default": 5 } }
         ],
         "responses": {
-          "200": { "description": "Surface references or complete polygon coordinates and continuation cursor", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SurfacePage" } } } },
+          "200": { "description": "Surface references, polygon coordinates, or measurement rows", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SurfacePage" } } } },
           "400": { "description": "Invalid parameters or cursor for this selection" },
           "404": { "description": "Entity, building or geometry within the selected scope was not found" },
           "422": { "description": "Stored geometry cannot be returned as supported complete polygons" }
@@ -1712,45 +1716,130 @@
           "warnings": { "type": "array", "items": { "type": "string" } }
         }
       },
+      "EntityMeasurement": {
+        "type": "object", "required": ["id", "name", "area", "volume", "closed", "volumeReason", "attributes"],
+        "properties": {
+          "id": { "type": "string" }, "name": { "type": "string" },
+          "area": { "type": ["number", "null"], "description": "Sum of polygon areas in square metres, holes subtracted; null if geometry is unavailable or unsupported." },
+          "volume": { "type": ["number", "null"], "description": "Divergence-theorem volume in cubic metres, only for closed consistently oriented shells with elevation." },
+          "closed": { "type": "boolean" }, "volumeReason": { "type": ["string", "null"] },
+          "attributes": { "type": "array", "items": { "type": "object", "properties": {
+            "name": { "enum": ["Dimensions.Area", "Dimensions.Volume"] },
+            "value": { "type": "string", "description": "Stored lexical value, not a geometric measurement." },
+            "unit": { "type": ["string", "null"], "description": "Stored unit; null means unknown." },
+            "source": { "const": "stored" }
+          } } }
+        }
+      },
       "SurfacePage": {
         "type": "object",
-        "required": ["building", "geometryId", "items", "nextCursor", "crs"],
+        "required": [
+          "building",
+          "geometryId",
+          "items",
+          "nextCursor",
+          "crs"
+        ],
         "properties": {
-          "building": { "type": ["string", "null"], "description": "Selected building scope, or null for entity queries." },
-          "entityId": { "type": ["string", "null"], "description": "Selected RDF entity. Omitted for building queries." },
-          "geometryId": { "type": ["string", "null"] },
-          "nextCursor": { "type": ["string", "null"], "description": "Pass unchanged to continue the same selection. Null marks the final page." },
-          "crs": { "enum": ["EPSG:5186", null], "description": "Polygon coordinates use easting, northing and optional Z in metres. Surface reference pages return null." },
+          "building": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Selected building scope, or null for entity queries."
+          },
+          "entityId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Selected RDF entity. Omitted for building queries."
+          },
+          "geometryId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass unchanged to continue the same selection. Null marks the final page."
+          },
+          "crs": {
+            "enum": [
+              "EPSG:5186",
+              null
+            ],
+            "description": "Polygon coordinates use easting, northing and optional Z in metres. Surface reference pages return null."
+          },
           "items": {
             "type": "array",
             "items": {
               "oneOf": [
                 {
                   "type": "object",
-                  "required": ["id", "sourceId"],
+                  "required": [
+                    "id",
+                    "sourceId"
+                  ],
                   "properties": {
-                    "id": { "type": "string", "description": "Geometry identifier for a subsequent geometryId request." },
-                    "sourceId": { "type": "string", "description": "Entity linked to the geometry." }
+                    "id": {
+                      "type": "string",
+                      "description": "Geometry identifier for a subsequent geometryId request."
+                    },
+                    "sourceId": {
+                      "type": "string",
+                      "description": "Entity linked to the geometry."
+                    }
                   }
                 },
                 {
                   "type": "object",
-                  "required": ["index", "rings"],
+                  "required": [
+                    "index",
+                    "rings"
+                  ],
                   "properties": {
-                    "index": { "type": "integer", "minimum": 0 },
+                    "index": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
                     "rings": {
                       "type": "array",
                       "description": "Complete exterior ring followed by interior rings, preserving the stored polygon's topology.",
                       "minItems": 1,
                       "items": {
                         "type": "array",
-                        "items": { "type": "array", "minItems": 2, "maxItems": 3, "items": { "type": "number" } }
+                        "items": {
+                          "type": "array",
+                          "minItems": 2,
+                          "maxItems": 3,
+                          "items": {
+                            "type": "number"
+                          }
+                        }
                       }
                     }
                   }
+                },
+                {
+                  "$ref": "#/components/schemas/EntityMeasurement"
                 }
               ]
             }
+          },
+          "mode": {
+            "const": "measure",
+            "description": "Present only for measure mode."
+          },
+          "areaUnit": {
+            "const": "m²"
+          },
+          "volumeUnit": {
+            "const": "m³"
           }
         }
       },

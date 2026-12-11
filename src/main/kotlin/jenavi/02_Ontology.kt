@@ -25,6 +25,8 @@ import java.io.ByteArrayInputStream
 import java.nio.file.Files
 import java.nio.file.Paths
 
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
@@ -95,6 +97,29 @@ class Ontology(private var model: OntModel) {
     }
 
     private val rwLock = ReentrantReadWriteLock()
+    private val reloadRevision = AtomicLong()
+    private val rdfReloadListeners = CopyOnWriteArrayList<() -> Unit>()
+
+    internal val rdfRevision: Long get() = reloadRevision.get()
+
+    internal fun onRdfReload(listener: () -> Unit) {
+        rdfReloadListeners += listener
+    }
+
+    private fun invalidateRdfCaches() {
+        reloadRevision.incrementAndGet()
+        rdfReloadListeners.forEach { it() }
+    }
+
+    private inline fun <T> reloadingRdf(block: () -> T): T {
+        invalidateRdfCaches()
+        return try {
+            block()
+        } finally {
+            // Discard measurements made from snapshots taken while the reload was in flight.
+            invalidateRdfCaches()
+        }
+    }
 
     fun <T> readTx(block: (OntModel) -> T): T {
         val ds = tdbDataset
@@ -123,7 +148,7 @@ class Ontology(private var model: OntModel) {
     // ================================================================================================
 
     // 1) readRDF: tx 모델을 받아서 그걸로만 읽기
-    fun readRDF(pathOrDir: String, recursive: Boolean = true): Int =
+    fun readRDF(pathOrDir: String, recursive: Boolean = true): Int = reloadingRdf {
         writeTx { txModel ->
             val f = File(pathOrDir)
             var loaded = 0
@@ -139,6 +164,7 @@ class Ontology(private var model: OntModel) {
             }
             loaded
         }
+    }
 
     private fun readOneRdfFile(txModel: OntModel, file: File): Int = try {
         logger.info("Read RDF => ${file.absolutePath}")
@@ -259,16 +285,16 @@ class Ontology(private var model: OntModel) {
         }
     }
 
-    fun truncateTDB(): Long {
+    fun truncateTDB(): Long = reloadingRdf {
         val t0 = System.currentTimeMillis()
-        if (!OntologyProperties.useTDB) return 0L
+        if (!OntologyProperties.useTDB) return@reloadingRdf 0L
         val ds = tdbDataset ?: TDB2Factory.connectDataset(PATH_DIR_TDB)
         try {
             Txn.executeWrite(ds) { ds.asDatasetGraph().clear() }
         } finally {
             if (ds !== tdbDataset) runCatching { ds.close() }
         }
-        return System.currentTimeMillis() - t0
+        System.currentTimeMillis() - t0
     }
 
     private fun resetInMemoryModel() {
@@ -277,18 +303,20 @@ class Ontology(private var model: OntModel) {
     }
 
     fun fullResetAndReload(): Long = rwLock.write {
-        val t0 = System.currentTimeMillis()
+        reloadingRdf {
+            val t0 = System.currentTimeMillis()
 
-        if (OntologyProperties.useTDB) {
-            truncateTDB()
-        } else {
-            resetInMemoryModel()
+            if (OntologyProperties.useTDB) {
+                truncateTDB()
+            } else {
+                resetInMemoryModel()
+            }
+
+            clearJenaIoCachesCompat()
+            loadDefaultOntologies(followImports = false)
+
+            System.currentTimeMillis() - t0
         }
-
-        clearJenaIoCachesCompat()
-        loadDefaultOntologies(followImports = false)
-
-        System.currentTimeMillis() - t0
     }
 
     // =================================================================================================
@@ -512,9 +540,9 @@ class Ontology(private var model: OntModel) {
         sources: List<String> = emptyList(),
         followImports: Boolean = true,
         followNamespaces: Boolean = false
-    ): OntologyLoadSummary {
+    ): OntologyLoadSummary = reloadingRdf {
         val t0 = System.currentTimeMillis()
-        return writeTx { txModel: OntModel ->
+        writeTx { txModel: OntModel ->
             val c = LoadCounters()
             val seen = mutableSetOf<String>()
 

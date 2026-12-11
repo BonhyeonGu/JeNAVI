@@ -48,7 +48,7 @@ class McpReferences(
                 in observationModes -> listOf("thing", "metric", "building", "floor", "space", "datastream")
                 "plan_route" -> listOf("building", "from", "to", "blockedSpaces", "blockedTransitions")
                 "find_nearby" -> listOf("originId", "originIds", "targetIds", "building")
-                "list_surfaces" -> listOf("geometryId", "building", "entityId")
+                "list_surfaces" -> listOf("geometryId", "building", "entityId", "entityIds")
                 "list_room_actuators" -> listOf("space")
                 else -> emptyList()
             })
