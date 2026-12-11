@@ -3,6 +3,8 @@ package jenavi.mcp
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import jenavi.Ontology
+import jenavi.OntologyLoadSummary
+import jenavi.WebController
 import jenavi.city.CityBuildingParts
 import jenavi.city.CityRepository
 import jenavi.city.CityService
@@ -24,7 +26,11 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.mockito.Mockito
+import org.springframework.http.MediaType
 import org.springframework.mock.web.MockHttpServletRequest
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
+import org.springframework.test.web.servlet.setup.MockMvcBuilders
 import java.io.StringReader
 import java.time.Clock
 import java.time.Instant
@@ -39,6 +45,9 @@ class McpUnresolvedReferencesTest {
     private val city = McpAliases.expand(cityModelId)
     private val room = "citygml:${datasetId}_pre#room"
     private val thing = "sta:Things(101)"
+    private val light = "sta:Things(104)"
+    private val location = "sta:Locations(104)"
+    private val legacyProperties = """{"epsg5186":{"easting":201234.5,"northing":598765.4},"site":"Lab"}"""
     private val stream = McpAliases.expand("sta:Datastreams(101)")
     private val now = Instant.parse("2026-11-21T00:00:00Z")
     private val model = ModelFactory.createOntologyModel(OntModelSpec.OWL_MEM).apply {
@@ -53,7 +62,7 @@ class McpUnresolvedReferencesTest {
             <${McpAliases.expand(indoorId)}> a ig:IndoorFeatures ;
                 ig:name "$buildingName" ; ig:primalSpaceFeatures <urn:test:primal> .
             <urn:test:primal> ig:cellSpaceMember <urn:test:cell> .
-            <urn:test:cell> a ig:CellSpace ; ig:name "Room" ;
+            <urn:test:cell> a ig:CellSpace ; ig:name "모니터룸1" ;
                 ig:externalReference <urn:test:external> .
             <urn:test:external> ig:uri <$city#room> .
             <$city> a core:CityModel ; core:CityModel.cityObjectMember <$city#building> .
@@ -91,7 +100,8 @@ class McpUnresolvedReferencesTest {
     }
     private val controller = McpController(mapper, McpTools(mapper, EntityService(ontology, cities),
         observations, RouteController(cities), TaskService(ontology, mapper), sta,
-        McpEntityInspector(sta), ProximityService(ontology, cities, mapper), SurfaceService(ontology, cities)))
+        McpEntityInspector(sta), ProximityService(ontology, cities, mapper), SurfaceService(ontology, cities),
+        enableSparql = true))
 
     @AfterEach
     fun closeDataset() = dataset.close()
@@ -303,6 +313,137 @@ class McpUnresolvedReferencesTest {
 
         assertEquals("urn:test:temperature", discovered.at("/items/0/id").asText())
         assertEquals(20.0, latest.at("/items/0/value").asDouble())
+    }
+
+    @Test
+    fun `default room summary includes all named attributes and compact room relations`() {
+        val core = CityRepository.CITY_CORE
+        val generics = core.removeSuffix("core#") + "generics#"
+        model.read(StringReader("""
+            @prefix ig: <${CityRepository.IGML}> .
+            @prefix core: <$core> .
+            @prefix gen: <$generics> .
+            @prefix bldg: <${CityBuildingParts.BLDG}> .
+            @prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+            <urn:test:cell> ig:duality <urn:test:room-state> .
+            <urn:test:room-state> a ig:State ; ig:duality <urn:test:cell> .
+            <$city#room> skos:prefLabel "모니터룸1" ;
+                core:AbstractCityObject.abstractGenericAttribute [
+                    skos:prefLabel "Dimensions.Area" ;
+                    gen:MeasureAttribute.value 64.61 ;
+                    gen:MeasureAttribute.uom "m²"
+                ], [
+                    skos:prefLabel "Dimensions.Height" ;
+                    gen:MeasureAttribute.value 4.0 ;
+                    gen:MeasureAttribute.uom <${McpAliases.expand("gen:metre")}>
+                ], [
+                    skos:prefLabel "Related.Distance" ;
+                    gen:UriAttribute.value <$city#door>
+                ] .
+            <urn:test:door-boundary> a ig:ConnectionBoundary ; ig:externalReference [ ig:uri "$city#door" ] ;
+                ig:duality <urn:test:door-transition> .
+            <urn:test:door-transition> a ig:Transition ; ig:connects <urn:test:room-state> .
+            <$city#door> a bldg:Door ; skos:prefLabel "Room door" .
+        """.trimIndent()), null, "TURTLE")
+        val roomEntity = model.getResource("$city#room")
+        repeat(35) { index ->
+            roomEntity.addProperty(model.createProperty(core + "AbstractCityObject.abstractGenericAttribute"),
+                model.createResource()
+                    .addProperty(model.createProperty("http://www.w3.org/2004/02/skos/core#prefLabel"), "Fixture.$index")
+                    .addLiteral(model.createProperty(generics + "IntAttribute.value"), index))
+        }
+        addLight()
+
+        val result = payload("describe_entity", mapOf("id" to room, "limit" to 1))
+
+        assertEquals(room, result.path("id").asText())
+        assertEquals("모니터룸1", result.path("name").asText())
+        assertEquals(38, result.path("attributes").size())
+        assertEquals(64.61, result.at("/attributes/Dimensions.Area/value").asDouble())
+        assertEquals("m²", result.at("/attributes/Dimensions.Area/unit").asText())
+        assertEquals("gen:metre", result.at("/attributes/Dimensions.Height/unit").asText())
+        assertEquals("$cityModelId#door", result.at("/attributes/Related.Distance").asText())
+        assertEquals(34, result.at("/attributes/Fixture.34").asInt(-1))
+        assertEquals(2, result.at("/devices/counts/device").asInt())
+        assertEquals(1, result.at("/devices/counts/sensor").asInt())
+        assertEquals(1, result.at("/devices/counts/actuator").asInt())
+        assertTrue(result.at("/devices/names").any { it.asText() == "SMARTCITYLAB_LIGHT1" })
+        assertEquals("urn:test:cell", result.at("/indoorIds/0").asText())
+        assertEquals("$cityModelId#door", result.at("/doors/0/id").asText())
+        assertTrue(mapper.writeValueAsBytes(result).size < 4096)
+        val full = payload("describe_entity", mapOf("id" to room, "includeIris" to true))
+        assertEquals(McpAliases.expand("gen:metre"), full.at("/attributes/Dimensions.Height/unit").asText())
+        assertEquals("$city#door", full.at("/attributes/Related.Distance").asText())
+    }
+
+    @Test
+    fun `thing summary uses the linked location and keeps installed and observed spaces distinct`() {
+        addLight()
+        model.read(StringReader("""
+            @prefix sta: <${StaObservationRdf.NS}> .
+            @prefix link: <https://paper.9bon.org/ontologies/citylink/1.0#> .
+            <$stream> sta:proximateFeatureOfInterest <${McpAliases.expand("sta:FeaturesOfInterest(101)")}> .
+            <${McpAliases.expand("sta:FeaturesOfInterest(101)")}> a sta:FeatureOfInterest ;
+                link:representsCityObject <$city#observed> .
+            <${McpAliases.expand(thing)}> link:locatedInCityObject <$city#room> .
+        """.trimIndent()), null, "TURTLE")
+
+        val result = payload("describe_entity", mapOf("id" to light, "view" to "summary"))
+        val sensor = payload("describe_entity", mapOf("id" to thing))
+
+        assertEquals("SMARTCITYLAB_LIGHT1", result.path("name").asText())
+        assertEquals("Ceiling light", result.path("description").asText())
+        assertEquals(room, result.at("/installedSpace/id").asText())
+        assertEquals(1, result.path("capabilityCount").asInt())
+        assertEquals("EPSG:5186", result.at("/location/crs").asText())
+        assertEquals(location, result.at("/location/source").asText())
+        val coordinates = result.at("/location/coordinates").map { it.asDouble() }
+        assertEquals(3, coordinates.size)
+        assertEquals(200000.0, coordinates[0], 0.5)
+        assertEquals(600000.0, coordinates[1], 0.5)
+        assertEquals(30.0, coordinates[2])
+        assertFalse(result.toString().contains("epsg5186"))
+        assertEquals(room, sensor.at("/installedSpace/id").asText())
+        assertEquals("$cityModelId#observed", sensor.at("/datastreams/0/observedSpace/id").asText())
+        assertEquals("Temperature", sensor.at("/datastreams/0/metrics/0").asText())
+    }
+
+    @Test
+    fun `details and MCP SPARQL remove legacy coordinates while the REST query preserves the literal`() {
+        addLight()
+        val query = "SELECT ?properties WHERE { <${McpAliases.expand(light)}> <${StaObservationRdf.NS}properties> ?properties }"
+        val details = payload("describe_entity", mapOf("id" to light, "view" to "details"))
+        val properties = details.at("/outgoing/items").single { it.at("/predicate/value").asText() == "sensorthings:properties" }
+        assertEquals("""{"site":"Lab"}""", properties.at("/value/value").asText())
+
+        val result = call("query_sparql", mapOf("query" to query, "includeIris" to true))
+        val structured = result.path("structuredContent")
+        assertEquals("""{"site":"Lab"}""", structured.at("/bindings/0/properties/value").asText())
+        assertEquals(structured, mapper.readTree(result.at("/content/0/text").asText()))
+        val empty = payload("query_sparql", mapOf("query" to """SELECT ('{"epsg5186":{}}' AS ?value) WHERE {}"""))
+        assertEquals("{}", empty.at("/bindings/0/value/value").asText())
+
+        val startup = Mockito.mock(Ontology::class.java)
+        Mockito.`when`(startup.loadDefaultOntologies(false)).thenReturn(OntologyLoadSummary(0, 0, 0, emptyList(), emptyList(), 0))
+        val http = MockMvcBuilders.standaloneSetup(WebController(startup, sta)).build()
+        val response = http.perform(post("/api/query").contentType(MediaType.APPLICATION_JSON)
+            .content(mapper.writeValueAsBytes(mapOf("query" to query))))
+            .andExpect(status().isOk).andReturn().response
+        assertEquals(legacyProperties, mapper.readTree(response.contentAsString).at("/data/rows/0/0").asText())
+    }
+
+    private fun addLight() {
+        val fullLight = McpAliases.expand(light)
+        val fullLocation = McpAliases.expand(location)
+        model.read(StringReader("""
+            @prefix sta: <${StaObservationRdf.NS}> .
+            @prefix link: <https://paper.9bon.org/ontologies/citylink/1.0#> .
+            <$fullLight> a sta:Thing ; sta:name "SMARTCITYLAB_LIGHT1" ; sta:description "Ceiling light" ;
+                sta:hasLocation <$fullLocation> ; sta:properties '$legacyProperties' ;
+                link:locatedInCityObject <$city#room> .
+            <$fullLocation> a sta:Location ; sta:location '{"type":"Point","coordinates":[127,38,30]}' .
+            <urn:test:light-control> a sta:TaskingCapability ; sta:thing <$fullLight> .
+        """.trimIndent()), null, "TURTLE")
     }
 
     private fun payload(name: String, arguments: Map<String, Any>): JsonNode {

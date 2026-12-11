@@ -74,7 +74,7 @@ class McpController(
                         "Resolve unknown room and device names with find_entities. " +
                         "Pass the returned compact identifiers such as citygml:, sta: and indoorgml: unchanged to Jenavi tools. " +
                         "Identifiers and vocabulary terms are not web addresses; do not fetch them over HTTP. Inspect them with describe_entity. " +
-                        "With describe_entity, use attributeName for a known CityGML property or view=properties to discover names, datatypes and units. " +
+                        "describe_entity defaults to a compact summary. Use view=details for every relation and attributeName for a known CityGML property, or view=properties for names, datatypes and units only. " +
                         "For a full description, choose a small limit when you need only a few details. Increase it if the relevant section is truncated. " +
                         "For a repeated observation question about the same entities, reuse the tool and arguments in reuseHint and call it for a fresh response. " +
                         "Use lookbackSeconds for relative rankings and historical queries. Keep explicit bounds for a fixed interval. " +
@@ -128,9 +128,10 @@ class McpController(
     }
 
     private fun toolResult(value: Any, request: HttpServletRequest): Map<String, Any> {
-        val result = mutableMapOf<String, Any>("content" to listOf(text(mapper.writeValueAsString(value))))
+        val filtered = filterLegacyCoordinates(mapper.valueToTree<JsonNode>(value), mapper)
+        val result = mutableMapOf<String, Any>("content" to listOf(text(mapper.writeValueAsString(filtered))))
         if ((request.getHeader("MCP-Protocol-Version") ?: versions.last()) != versions.last()) {
-            result["structuredContent"] = value
+            result["structuredContent"] = filtered
         }
         return result
     }

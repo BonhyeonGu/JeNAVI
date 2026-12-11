@@ -56,27 +56,7 @@ class McpEntityInspector(private val sta: StaObservationService) {
             val relationLimit = if (attributeName == null) limit else 1
             val outgoing = select(dataset, id, relationLimit, "SELECT ?predicate ?value WHERE { ?entity ?predicate ?value }")
             val incoming = select(dataset, id, relationLimit, "SELECT ?subject ?predicate WHERE { ?subject ?predicate ?entity }")
-            val attributes = select(dataset, id, limit, """
-                PREFIX core: <${CITY}core#>
-                PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
-                PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-                SELECT ?attribute ?name ?valuePredicate ?value ?unitPredicate ?unit WHERE {
-                    ?entity core:AbstractCityObject.abstractGenericAttribute ?attribute .
-                    ?attribute ?valuePredicate ?value .
-                    FILTER(STRSTARTS(STR(?valuePredicate), "${CITY}generics#") && STRENDS(STR(?valuePredicate), ".value"))
-                    OPTIONAL { ?attribute (skos:altLabel|skos:prefLabel|rdfs:label) ?name }
-                    ${if (attributeName == null) "" else "FILTER(STR(?name) = ?requestedName)"}
-                    OPTIONAL {
-                        ?attribute ?unitPredicate ?unit .
-                        FILTER(?unitPredicate IN (
-                            <${CITY}generics#MeasureAttribute.uom>,
-                            <http://qudt.org/schema/qudt/unit>,
-                            <http://www.ontology-of-units-of-measure.org/resource/om-2/hasUnit>
-                        ))
-                    }
-                }
-                ORDER BY DESC(STRSTARTS(COALESCE(STR(?name), ""), "Dimensions.")) ?name ?attribute ?valuePredicate ?value
-            """.trimIndent(), attributeName)
+            val attributes = select(dataset, id, limit, cityAttributeValuesQuery(attributeName != null), attributeName)
             val description = mapOf(
                 "id" to id,
                 "found" to (outgoing.items.isNotEmpty() || incoming.items.isNotEmpty()),
@@ -114,7 +94,30 @@ class McpEntityInspector(private val sta: StaObservationService) {
     }
 
     private companion object {
-        const val CITY = "https://dataset-dl.liris.cnrs.fr/rdf-owl-urban-data-ontologies/Ontologies/CityGML/2.0/"
         const val LITERAL_LIMIT = 256
     }
 }
+
+private const val CITY = "https://dataset-dl.liris.cnrs.fr/rdf-owl-urban-data-ontologies/Ontologies/CityGML/2.0/"
+
+internal fun cityAttributeValuesQuery(filterByName: Boolean = false): String = """
+    PREFIX core: <${CITY}core#>
+    PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+    PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+    SELECT ?attribute ?name ?valuePredicate ?value ?unitPredicate ?unit WHERE {
+        ?entity core:AbstractCityObject.abstractGenericAttribute ?attribute .
+        ?attribute ?valuePredicate ?value .
+        FILTER(STRSTARTS(STR(?valuePredicate), "${CITY}generics#") && STRENDS(STR(?valuePredicate), ".value"))
+        OPTIONAL { ?attribute (skos:altLabel|skos:prefLabel|rdfs:label) ?name }
+        ${if (!filterByName) "" else "FILTER(STR(?name) = ?requestedName)"}
+        OPTIONAL {
+            ?attribute ?unitPredicate ?unit .
+            FILTER(?unitPredicate IN (
+                <${CITY}generics#MeasureAttribute.uom>,
+                <http://qudt.org/schema/qudt/unit>,
+                <http://www.ontology-of-units-of-measure.org/resource/om-2/hasUnit>
+            ))
+        }
+    }
+    ORDER BY DESC(STRSTARTS(COALESCE(STR(?name), ""), "Dimensions.")) ?name ?attribute ?valuePredicate ?value
+""".trimIndent()

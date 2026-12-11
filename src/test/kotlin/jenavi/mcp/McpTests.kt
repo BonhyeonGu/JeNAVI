@@ -88,10 +88,35 @@ class McpTests {
         val defaults = McpController(mapper, tools())
         val list = mapper.valueToTree<JsonNode>(defaults.post(request("tools/list")).body).at("/result/tools")
         assertEquals(11, list.size())
+        val view = list.single { it.path("name").asText() == "describe_entity" }.at("/inputSchema/properties/view")
+        assertEquals("summary", view.path("default").asText())
+        assertEquals(setOf("summary", "details", "properties"), view.path("enum").map { it.asText() }.toSet())
         assertFalse(list.any { it.path("name").asText() == "query_sparql" })
         assertFalse(list.any { it.path("name").asText() == "submit_task" })
         val hidden = defaults.post(request("tools/call", """{"name":"query_sparql","arguments":{"query":"ASK {}"}}"""))
         assertEquals("Unknown tool", mapper.valueToTree<JsonNode>(hidden.body).at("/error/message").asText())
+    }
+
+    @Test
+    fun `legacy coordinates are removed only from complete JSON object strings`() {
+        val malformed = """{"epsg5186":{}"""
+        val trailing = """{"epsg5186":{}} {}"""
+        val nested = """{"position":{"epsg5186":{}}}"""
+        val array = """[{"epsg5186":{}}]"""
+        val values = mapper.valueToTree<JsonNode>(mapOf(
+            "epsg5186" to "ordinary object property",
+            "payload" to listOf(
+                mapOf("literal" to """{"epsg5186":{},"label":"Lab","position":{"epsg5186":{"easting":12}}}"""),
+                """{"epsg5186":{}}""", malformed, trailing, nested, array, "epsg5186"
+            )
+        ))
+
+        val filtered = filterLegacyCoordinates(values, mapper)
+
+        assertEquals("ordinary object property", filtered.path("epsg5186").asText())
+        assertEquals("""{"label":"Lab","position":{"epsg5186":{"easting":12}}}""", filtered.at("/payload/0/literal").asText())
+        assertEquals(listOf("{}", malformed, trailing, nested, array, "epsg5186"),
+            filtered.path("payload").drop(1).map { it.asText() })
     }
 
     @Test
@@ -286,7 +311,7 @@ class McpTests {
     @Test
     fun `describes entity IDs and returns typed SPARQL bindings from joined graphs`() {
         Mockito.`when`(inspector.describe("urn:room", 30)).thenReturn(mapOf("id" to "urn:room", "found" to true))
-        val described = toolResult("describe_entity", mapOf("id" to "urn:room"))
+        val described = toolResult("describe_entity", mapOf("id" to "urn:room", "view" to "details"))
         assertEquals("urn:room", described.at("/structuredContent/id").asText())
         assertTrue(described.at("/structuredContent/found").asBoolean())
 
@@ -325,10 +350,10 @@ class McpTests {
         assertEquals(alias, found.path("id").asText())
         assertEquals(alias, found.at("/sources/0").asText())
         assertEquals(alias, found.at("/describe/arguments/id").asText())
-        val described = toolResult("describe_entity", mapOf("id" to alias)).path("structuredContent")
+        val described = toolResult("describe_entity", mapOf("id" to alias, "view" to "details")).path("structuredContent")
         assertEquals(alias, described.path("id").asText())
         assertTrue(described.path("found").asBoolean())
-        assertEquals(room, toolResult("describe_entity", mapOf("id" to alias, "includeIris" to true))
+        assertEquals(room, toolResult("describe_entity", mapOf("id" to alias, "view" to "details", "includeIris" to true))
             .at("/structuredContent/id").asText())
 
         Txn.executeWrite(dataset) {

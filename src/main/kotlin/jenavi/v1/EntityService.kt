@@ -1,6 +1,7 @@
 package jenavi.v1
 
 import jenavi.Ontology
+import jenavi.city.BuildingDetail
 import jenavi.city.CityService
 import org.apache.jena.rdf.model.Model
 import org.apache.jena.rdf.model.RDFNode
@@ -31,6 +32,37 @@ class EntityService(
 
         val selectedBuildingId = building?.let { cities.resolveBuildingReference(it).id }
         val buildings = cities.details()
+        val items = catalogItems(buildings)
+
+        val query = q?.let(::normalizeSearchText)
+        val filtered = items.asSequence()
+            .filter { type == null || type in it.kinds }
+            .filter { id == null || it.id == id || id in it.aliases }
+            .filter { item -> space == null || item.id == space || item.installedSpaces.any { it.id == space } ||
+                item.relatedSpaces.any { it.id == space || space in it.indoorIds } }
+            .filter { item ->
+                if (building == null && floor == null) true
+                else {
+                    val contexts = listOf(EntitySpace(item.id, item.name, item.building, item.floor)) +
+                        item.installedSpaces + item.observedTargets + item.relatedSpaces
+                    contexts.any { context ->
+                        (selectedBuildingId == null || context.building?.id == selectedBuildingId) &&
+                            (floor == null || listOfNotNull(context.floor?.id, context.floor?.name).any { it.equals(floor, true) })
+                    }
+                }
+            }
+            .mapNotNull { item ->
+                val rank = if (query == null) 0 else matchRank(item, query) ?: return@mapNotNull null
+                item to rank
+            }
+            .sortedWith(compareBy<Pair<EntityItem, Int>> { it.second }.thenBy { it.first.name }.thenBy { it.first.id })
+            .map { it.first }.toList()
+        val hints = if (query != null && filtered.isEmpty()) emptyMatchHints(items, type, query) else null
+        return EntityPage(filtered.drop(offset).take(limit), filtered.size, limit, offset,
+            offset.toLong() + limit < filtered.size, hints)
+    }
+
+    internal fun catalogItems(buildings: List<BuildingDetail>): List<EntityItem> {
         val catalog = buildings.associateBy { it.id }
         val spaces = buildings.flatMap { data ->
             val summary = catalog.getValue(data.id)
@@ -104,33 +136,7 @@ class EntityService(
                     sources = listOf(metric.uri))
             }
         }
-
-        val query = q?.let(::normalizeSearchText)
-        val filtered = items.asSequence()
-            .filter { type == null || type in it.kinds }
-            .filter { id == null || it.id == id || id in it.aliases }
-            .filter { item -> space == null || item.id == space || item.installedSpaces.any { it.id == space } ||
-                item.relatedSpaces.any { it.id == space || space in it.indoorIds } }
-            .filter { item ->
-                if (building == null && floor == null) true
-                else {
-                    val contexts = listOf(EntitySpace(item.id, item.name, item.building, item.floor)) +
-                        item.installedSpaces + item.observedTargets + item.relatedSpaces
-                    contexts.any { context ->
-                        (selectedBuildingId == null || context.building?.id == selectedBuildingId) &&
-                            (floor == null || listOfNotNull(context.floor?.id, context.floor?.name).any { it.equals(floor, true) })
-                    }
-                }
-            }
-            .mapNotNull { item ->
-                val rank = if (query == null) 0 else matchRank(item, query) ?: return@mapNotNull null
-                item to rank
-            }
-            .sortedWith(compareBy<Pair<EntityItem, Int>> { it.second }.thenBy { it.first.name }.thenBy { it.first.id })
-            .map { it.first }.toList()
-        val hints = if (query != null && filtered.isEmpty()) emptyMatchHints(items, type, query) else null
-        return EntityPage(filtered.drop(offset).take(limit), filtered.size, limit, offset,
-            offset.toLong() + limit < filtered.size, hints)
+        return items
     }
 
     private fun matchRank(item: EntityItem, query: String): Int? =

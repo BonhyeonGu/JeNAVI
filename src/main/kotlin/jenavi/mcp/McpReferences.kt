@@ -137,7 +137,7 @@ class McpReferences(
         when (name) {
             "describe_entity" -> {
                 iri("id")
-                require(args.path("view").asText() != "properties" || !args.has("attributeName")) {
+                require(!args.has("attributeName") || args.path("view").asText("summary") == "details") {
                     "Use the details view with attributeName to read its value"
                 }
                 args.get("attributeName")?.asText()?.let { value ->
@@ -238,7 +238,7 @@ internal fun markEmpty(name: String, result: ObjectNode): ObjectNode {
     val reason = when (name) {
         "find_entities" -> "No entities matched the search".takeIf { result.path("items").isEmpty }
         "describe_entity" -> "No attributes matched the request".takeIf {
-            !result.has("outgoing") && !result.has("predicates") && result.at("/genericAttributes/items").isEmpty
+            result.has("genericAttributes") && !result.has("outgoing") && !result.has("predicates") && result.at("/genericAttributes/items").isEmpty
         }
         "list_surfaces" -> "No surfaces matched the requested scope".takeIf { result.path("items").isEmpty }
         "find_nearby" -> "No usable target geometry matched the requested scope".takeIf { result.path("status").asText() == "no_results" }

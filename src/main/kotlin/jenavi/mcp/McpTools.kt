@@ -54,6 +54,7 @@ class McpTools(
     }
 
     private val references = McpReferences(entities, sta, mapper, observations)
+    private val summaries = McpEntitySummary(sta, entities, mapper)
 
     private val scope = mapOf(
         "building" to string("Canonical building dataset ID, name, CityGML model ID or IndoorGML ID (case-insensitive)"),
@@ -98,20 +99,22 @@ class McpTools(
                 }
             }
         },
-        tool("describe_entity", "Inspect an RDF entity by MCP identifier or RDF IRI. Discover predicates, links, datatypes and named attributes. " +
-            "Use view=properties to discover available property names, datatypes and units without values. " +
-            "Incoming and outgoing links also expose group membership, device installation and observed targets when stored. " +
-            "For general inspection choose an explicit limit; consider 1-5 rows per section for a specific property. Increase it when the needed property is missing and the section is truncated. " +
-            "After discovering a named attribute, use attributeName to return just that attribute. Follow returned identifiers with describe_entity. Check units in the returned data.",
+        tool("describe_entity", "Inspect an RDF entity by MCP identifier or RDF IRI. The default view=summary returns compact names, attributes, " +
+            "room device counts, doors, and authoritative device Location coordinates where stored. Installed space and observed space are reported separately. " +
+            "Use view=details for every relation, or view=properties for property names, datatypes and units only. " +
+            "Details and properties have a limit per section; increase it when the needed section is truncated. " +
+            "Use attributeName with view=details for one known CityGML generic attribute. Check units in the returned data.",
             mapOf("id" to string("Identifier from find_entities or a linked entity"),
-                "view" to choice("details", "properties"),
-                "limit" to integer(1, 100, 30), "includeIris" to boolean("Return full RDF IRIs"),
-                "attributeName" to string("Exact discovered CityGML generic attribute name; returns matching genericAttributes and omits outgoing/incoming links")), listOf("id")
+                "view" to (choice("summary", "details", "properties") + ("default" to "summary")),
+                "limit" to integer(1, 100, 30).plus("description" to "Rows per section for details and properties; summary includes every generic attribute"),
+                "includeIris" to boolean("Return full RDF IRIs"),
+                "attributeName" to string("Exact discovered CityGML generic attribute name with view=details; returns matching genericAttributes and omits outgoing/incoming links")), listOf("id")
         ) { args ->
-            if (args.path("view").asText() == "properties") {
-                require(!args.has("attributeName")) { "Use the details view with attributeName to read its value" }
-                inspector.properties(args.path("id").textValue(), args.path("limit").asInt(30))
-            } else inspector.describe(args.path("id").textValue(), args.path("limit").asInt(30), args["attributeName"]?.textValue())
+            when (args.path("view").asText("summary")) {
+                "summary" -> summaries.summarize(args.path("id").textValue(), args.path("includeIris").asBoolean(false))
+                "properties" -> inspector.properties(args.path("id").textValue(), args.path("limit").asInt(30))
+                else -> inspector.describe(args.path("id").textValue(), args.path("limit").asInt(30), args["attributeName"]?.textValue())
+            }
         },
         tool("query_sparql", "Run read-only SPARQL SELECT or ASK against the combined Jenavi RDF dataset. " +
             "Use bindings to bind MCP identifiers to query variables such as ?room. Use predicates from describe_entity. " +

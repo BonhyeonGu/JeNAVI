@@ -36,7 +36,7 @@ internal object McpAliases {
     private val identifiers = setOf(
         "id", "uri", "cityId", "indoorId", "stateId", "transitionId", "originId", "geometryId", "entityId",
         "thing", "things", "datastream", "metric", "observation", "space", "building", "floor",
-        "aliases", "sources", "sourceId", "sourceIds", "geometrySourceIds", "provenance", "indoorIds", "blockedSpaces", "blockedTransitions", "capabilities"
+        "aliases", "sources", "source", "sourceId", "sourceIds", "geometrySourceIds", "provenance", "indoorIds", "blockedSpaces", "blockedTransitions", "capabilities"
     )
     private val rdfSections = setOf("bindings", "outgoing", "incoming", "genericAttributes")
     private val payloads = setOf("result", "parameters", "runLog", "taskingParameters", "properties", "payload")
