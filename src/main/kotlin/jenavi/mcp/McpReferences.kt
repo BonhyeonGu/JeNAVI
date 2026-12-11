@@ -47,7 +47,7 @@ class McpReferences(
                 "describe_entity" -> listOf("id")
                 in observationModes -> listOf("thing", "metric", "building", "floor", "space", "datastream")
                 "plan_route" -> listOf("building", "from", "to", "blockedSpaces", "blockedTransitions")
-                "find_nearby" -> listOf("originId", "building")
+                "find_nearby" -> listOf("originId", "originIds", "targetIds", "building")
                 "list_surfaces" -> listOf("geometryId", "building", "entityId")
                 "list_room_actuators" -> listOf("space")
                 else -> emptyList()
@@ -120,7 +120,7 @@ class McpReferences(
                     } } }
                     "geometryId" -> if (isType(geometryType)) null else geometry
                     else -> if ((entitySearch && value in buildingIds) || all.containsResource(all.getResource(value))) null
-                    else entityCandidates(live, value, ref.field == "originId")
+                    else entityCandidates(live, value, kind(ref.field) in setOf("originId", "originIds", "targetIds"))
                 }
                 if (candidates != null) unresolved += unresolved(ref, candidates)
             }
@@ -151,7 +151,16 @@ class McpReferences(
             "list_surfaces" -> SurfaceService.validateArguments(mapper.treeToValue(args, SurfaceRequest::class.java))
             "find_nearby" -> {
                 iri("originId")
-                require(args.has("originId") xor args.has("coordinates")) { "Supply exactly one of originId or coordinates" }
+                require(listOf("originId", "originIds", "coordinates").count { args.has(it) } == 1) {
+                    "Supply exactly one of originId, originIds or coordinates"
+                }
+                require(args.has("targetType") xor args.has("targetIds")) { "Supply exactly one of targetType or targetIds" }
+                for (field in listOf("originIds", "targetIds")) args.get(field)?.let { ids ->
+                    require(ids.size() in 1..50) { "$field must contain 1 to 50 entity IDs" }
+                    ids.forEach { id -> require(runCatching { URI(id.asText()).isAbsolute }.getOrDefault(false)) {
+                        "$field must contain absolute RDF IRIs"
+                    } }
+                }
                 require(args.has("crs") == args.has("coordinates")) { "crs is required and applies only to coordinate origins" }
                 args.get("coordinates")?.let { values ->
                     require(args.path("dimensions").asInt(2) <= values.size() &&

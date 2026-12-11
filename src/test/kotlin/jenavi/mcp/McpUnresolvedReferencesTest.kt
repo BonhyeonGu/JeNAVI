@@ -199,6 +199,51 @@ class McpUnresolvedReferencesTest {
     }
 
     @Test
+    fun `nearby arrays accept compact IDs and return compact IDs in rows`() {
+        val building = "$cityModelId#building"
+        val door = "$cityModelId#monitorDoor"
+        model.read(StringReader("""
+            <$city#monitorDoor> a <${CityBuildingParts.BLDG}Door> ;
+                <http://www.opengis.net/ont/geosparql#hasGeometry> <urn:test:doorGeometry> .
+            <urn:test:doorGeometry> <http://www.opengis.net/ont/geosparql#asWKT>
+                "<http://www.opengis.net/def/crs/EPSG/0/5186> POINT (200008 500009)" .
+        """.trimIndent()), null, "TURTLE")
+
+        val result = payload("find_nearby", mapOf("originIds" to listOf(building, room), "targetIds" to listOf(door)))
+        val row = result.path("rows").single()
+        assertEquals(building, row.at("/origin/id").asText())
+        assertEquals(door, row.at("/target/id").asText())
+        assertEquals(5.0, row.path("distance").asDouble(), 1e-8)
+        assertEquals(room, result.at("/skipped/0/id").asText())
+    }
+
+    @Test
+    fun `nearby reports original IDs and array indices for unresolved references`() {
+        val unknownOrigin = "$cityModelId#unknownOrigin"
+        val unknownTarget = "$cityModelId#unknownTarget"
+        val result = payload("find_nearby", mapOf("originIds" to listOf(room, unknownOrigin), "targetIds" to listOf(unknownTarget)))
+
+        assertEquals("unresolved", result.path("status").asText())
+        assertEquals(mapOf("originIds[1]" to unknownOrigin, "targetIds[0]" to unknownTarget),
+            result.path("unresolved").associate { it.path("field").asText() to it.path("value").asText() })
+    }
+
+    @Test
+    fun `nearby rejects conflicting and out of bounds arrays`() {
+        val valid = mapOf("originIds" to listOf(room), "targetIds" to listOf("$cityModelId#building"))
+        val invalid = listOf(
+            valid + ("originId" to room),
+            valid + ("targetType" to "building"),
+            valid + ("originIds" to emptyList<String>()),
+            valid + ("targetIds" to List(51) { "$cityModelId#building" }),
+        )
+        for (arguments in invalid) {
+            val result = call("find_nearby", arguments)
+            assertTrue(result.path("isError").asBoolean(), result.toString())
+        }
+    }
+
+    @Test
     fun `a known geometry outside the entity scope is an empty match`() {
         val geometry = "$cityModelId#surface"
         val result = payload("list_surfaces", mapOf("entityId" to room, "geometryId" to geometry))

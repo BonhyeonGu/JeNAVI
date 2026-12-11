@@ -1,6 +1,8 @@
 package jenavi.spatial
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.core.JsonProcessingException
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import jenavi.Ontology
 import jenavi.city.CityRepository
 import jenavi.city.CityService
@@ -8,11 +10,20 @@ import jenavi.sta.StaObservationRdf
 import org.apache.jena.ontology.OntModelSpec
 import org.apache.jena.rdf.model.ModelFactory
 import org.apache.jena.vocabulary.RDF
+import org.apache.jena.vocabulary.RDFS
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.springframework.web.server.ResponseStatusException
 
 class ProximityServiceTest {
+    @Test fun `null IDs in request arrays are rejected during decoding`() {
+        val mapper = jacksonObjectMapper()
+        for (json in listOf(
+            """{"originIds":[null],"targetType":"window"}""",
+            """{"originId":"urn:light","targetIds":[null]}""",
+        )) assertThrows(JsonProcessingException::class.java) { mapper.readValue(json, ProximityRequest::class.java) }
+    }
+
     private val bldg = "https://dataset-dl.liris.cnrs.fr/rdf-owl-urban-data-ontologies/Ontologies/CityGML/2.0/building#"
     private val geo = "http://www.opengis.net/ont/geosparql#"
     private val ig = "https://paper.9bon.org/ontologies/indoorgml/1.1#"
@@ -38,8 +49,74 @@ class ProximityServiceTest {
         assertEquals(listOf("urn:wide", "urn:small"), result.items.map { it.id })
         assertEquals(2.0, result.items.first().distanceMeters, 1e-8)
         assertEquals(1, result.excludedCount)
+        assertTrue(result.skipped.isEmpty())
         assertEquals(3, result.candidateCount)
         assertEquals(listOf("urn:wide-geometry"), result.items.first().geometrySourceIds)
+    }
+
+    @Test fun `ranks each of twelve lights by distance to its nearest window`() = fixture { model, service ->
+        val lights = lights(model)
+        geometry(model, "urn:windowB", "Window", "POINT (0 0)")
+        geometry(model, "urn:windowA", "Window", "POINT (0 0)")
+        geometry(model, "urn:windowC", "Window", "POINT (20 0)")
+        repeat(60) { index ->
+            model.createResource("urn:missingWindow$index").addProperty(RDF.type, model.createResource(bldg + "Window"))
+        }
+        val request = ProximityRequest(originIds = lights.reversed(), targetType = "window")
+        val result = service.nearby(request)
+
+        assertEquals("EPSG:5186", result.crs)
+        assertEquals(12, result.rows.size)
+        assertEquals(60, result.excludedCount)
+        assertTrue(result.skipped.isEmpty())
+        assertEquals(lights.toSet(), result.rows.map { it.origin.id }.toSet())
+        assertEquals(listOf(1.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 9.0, 10.0), result.rows.map { it.distance })
+        assertEquals(listOf("urn:LIGHT1", "urn:LIGHT12"), result.rows.take(2).map { it.origin.id })
+        assertEquals(listOf("urn:windowA", "urn:windowC"), result.rows.take(2).map { it.target.id })
+        assertEquals(result.rows.take(3), service.nearby(request.copy(limit = 3)).rows)
+    }
+
+    @Test fun `compares twelve lights against the selected monitor room door`() = fixture { model, service ->
+        val lights = lights(model)
+        val door = "urn:monitorRoomDoor"
+        geometry(model, door, "Door", "POINT (0 0)")
+        model.getResource(door).addProperty(RDFS.label, "모니터룸1 door")
+        geometry(model, "urn:otherDoor", "Door", "POINT (1 0)")
+
+        val result = service.nearby(ProximityRequest(originIds = lights.reversed(), targetIds = listOf(door)))
+
+        assertEquals(12, result.rows.size)
+        assertEquals((1..11).map(Int::toDouble) + 19.0, result.rows.map { it.distance })
+        assertEquals(lights, result.rows.map { it.origin.id })
+        assertTrue(result.rows.all { it.target.id == door && it.target.name == "모니터룸1 door" })
+    }
+
+    @Test fun `skips origins and explicit targets without geometry while returning the usable pair`() = fixture { model, service ->
+        geometry(model, "urn:light", "BuildingInstallation", "POINT (0 0)")
+        geometry(model, "urn:window", "Window", "POINT (3 4)")
+        model.createResource("urn:missingLight").addProperty(RDF.type, model.createResource(bldg + "BuildingInstallation"))
+        model.createResource("urn:missingWindow").addProperty(RDF.type, model.createResource(bldg + "Window"))
+
+        val result = service.nearby(ProximityRequest(originIds = listOf("urn:light", "urn:missingLight"),
+            targetIds = listOf("urn:missingWindow", "urn:window")))
+
+        assertEquals("urn:light", result.rows.single().origin.id)
+        assertEquals("urn:window", result.rows.single().target.id)
+        assertEquals(setOf("urn:missingLight", "urn:missingWindow"), result.skipped.map { it.id }.toSet())
+        assertEquals(1, result.excludedCount)
+        assertTrue(result.skipped.all { it.reason.isNotBlank() })
+    }
+
+    @Test fun `single origin returns the nearest five explicit targets with provenance`() = fixture { model, service ->
+        val targets = (1..6).map { i -> "urn:target$i".also { geometry(model, it, "Door", "POINT ($i 0)") } }
+        val result = service.nearby(ProximityRequest(coordinates = listOf(0.0, 0.0), crs = "EPSG:5186", targetIds = targets.reversed()))
+
+        assertEquals(targets.take(5), result.items.map { it.id })
+        assertEquals(listOf("urn:target1-geometry"), result.items.first().geometrySourceIds)
+    }
+
+    private fun lights(model: org.apache.jena.rdf.model.Model): List<String> = (1..12).map { i ->
+        "urn:LIGHT$i".also { id -> geometry(model, id, "BuildingInstallation", "POINT (${if (i == 12) 19 else i} 0)") }
     }
 
     @Test fun `building resolves geometry through building parts and boundary surfaces`() = fixture { model, service ->
@@ -84,6 +161,9 @@ class ProximityServiceTest {
         assertThrows(ResponseStatusException::class.java) { service.nearby(request.copy(crs = "EPSG:5186", dimensions = 3)) }
         assertThrows(ResponseStatusException::class.java) { service.nearby(request.copy(crs = "EPSG:5186", limit = 51)) }
         assertThrows(ResponseStatusException::class.java) { service.nearby(ProximityRequest(originId = "urn:x", crs = "EPSG:5186", targetType = "room")) }
+        assertThrows(ResponseStatusException::class.java) {
+            service.nearby(ProximityRequest(originId = "urn:x", originIds = listOf("urn:y"), targetType = "room"))
+        }
     }
 
     @Test fun `building filter uses associated dataset and excludes outside windows`() = fixture { model, service ->

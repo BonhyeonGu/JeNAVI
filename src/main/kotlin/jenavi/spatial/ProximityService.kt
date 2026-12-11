@@ -1,10 +1,11 @@
 package jenavi.spatial
 
+import com.fasterxml.jackson.annotation.JsonSetter
+import com.fasterxml.jackson.annotation.Nulls
 import com.fasterxml.jackson.databind.ObjectMapper
 import jenavi.Ontology
 import jenavi.city.CityService
 import jenavi.sta.StaObservationRdf
-import jenavi.v1.EmptyMatchException
 import jenavi.v1.UnresolvedReference
 import jenavi.v1.UnresolvedReferencesException
 import org.apache.jena.query.ParameterizedSparqlString
@@ -22,30 +23,51 @@ import java.util.concurrent.TimeUnit
 
 data class ProximityRequest(
     val originId: String? = null, val coordinates: List<Double>? = null, val crs: String? = null,
-    val targetType: String, val building: String? = null, val dimensions: Int? = null, val limit: Int = 5,
+    val targetType: String? = null, val building: String? = null, val dimensions: Int? = null, val limit: Int? = null,
+    @param:JsonSetter(contentNulls = Nulls.FAIL) val originIds: List<String>? = null,
+    @param:JsonSetter(contentNulls = Nulls.FAIL) val targetIds: List<String>? = null,
 )
 data class ProximityOrigin(val id: String?, val coordinates: List<Double>, val sourceIds: List<String>)
 data class NearbyEntity(val id: String, val name: String, val distanceMeters: Double, val geometrySourceIds: List<String>, val representativeCoordinates: List<Double>?)
+data class NearbyReference(val id: String, val name: String)
+data class NearbyPair(val origin: NearbyReference, val target: NearbyReference, val distance: Double)
+data class SkippedGeometry(val field: String, val id: String, val reason: String)
 data class ProximityResponse(
-    val status: String, val targetType: String, val building: String?, val dimensions: Int,
+    val status: String, val targetType: String?, val building: String?, val dimensions: Int,
     val origin: ProximityOrigin, val items: List<NearbyEntity>, val candidateCount: Int, val excludedCount: Int,
     val truncated: Boolean, val warnings: List<String>, val candidateLimit: Int = 1000,
     val crs: String = "EPSG:5186", val distanceUnit: String = "m",
     val method: String = "origin coordinate or geometry envelope midpoint to nearest target geometry; straight-line distance",
+    val rows: List<NearbyPair> = emptyList(), val skipped: List<SkippedGeometry> = emptyList(),
+    val origins: List<ProximityOrigin> = emptyList(),
 )
 
 /** Reads graph geometry, never dereferences RDF identifiers or infers device heights. */
 @Service
 class ProximityService(private val ontology: Ontology, private val city: CityService, private val mapper: ObjectMapper) {
     fun nearby(request: ProximityRequest): ProximityResponse {
-        val type = request.targetType.lowercase()
-        check(type in setOf("window", "door", "room", "sensor", "building"), "Unsupported targetType")
-        check((request.originId != null) xor (request.coordinates != null), "Supply exactly one of originId or coordinates")
-        check(request.limit in 1..50, "limit must be between 1 and 50")
-        check(request.originId == null || request.crs == null, "crs applies only to coordinate origins")
+        val type = request.targetType?.lowercase()
+        check(type == null || type in setOf("window", "door", "room", "sensor", "building"), "Unsupported targetType")
+        check(listOf(request.originId, request.originIds, request.coordinates).count { it != null } == 1,
+            "Supply exactly one of originId, originIds or coordinates")
+        check((type != null) xor (request.targetIds != null), "Supply exactly one of targetType or targetIds")
+        val limit = request.limit ?: request.originIds?.size ?: 5
+        check(limit in 1..50, "limit must be between 1 and 50")
+        check(request.coordinates != null || request.crs == null, "crs applies only to coordinate origins")
         val dimensions = request.dimensions ?: request.coordinates?.size ?: 2
         check(dimensions == 2 || dimensions == 3, "dimensions must be 2 or 3")
-        request.originId?.let { check(runCatching { URI(it).isAbsolute }.getOrDefault(false), "originId must be an absolute RDF IRI") }
+        val references = buildList {
+            request.originId?.let { add("originId" to it) }
+            for ((field, ids) in listOf("originIds" to request.originIds, "targetIds" to request.targetIds)) {
+                if (ids == null) continue
+                check(ids.size in 1..50, "$field must contain 1 to 50 entity IDs")
+                ids.forEachIndexed { index, id -> add("$field[$index]" to id) }
+            }
+        }
+        references.forEach { (field, id) ->
+            check(id.isNotBlank() && id.length <= 2048 && runCatching { URI(id).isAbsolute }.getOrDefault(false),
+                "$field must be an absolute RDF IRI of at most 2048 characters")
+        }
         val inputPoint = request.coordinates?.let {
             check(it.size in 2..3 && it.all(Double::isFinite), "coordinates must contain two or three finite numbers")
             check(dimensions <= it.size, "3D distance requires an explicit height")
@@ -57,47 +79,90 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
         }
         return ontology.readTx { ontologyModel ->
             val model = ontologyModel.baseModel
-            if (request.originId != null && !model.containsResource(model.getResource(request.originId))) {
-                throw UnresolvedReferencesException(listOf(UnresolvedReference("originId", request.originId, emptyList())))
-            }
-            val originShapes = request.originId?.let { shapes(model, it) }.orEmpty()
-            val unavailableOrigin = "Origin has no usable geometry for the requested dimensions"
-            val originPoint = inputPoint ?: originShapes.takeIf { it.isNotEmpty() }?.let {
-                SpatialGeometry.center(GeometryFactory().buildGeometry(it.map(Shape::geometry)), dimensions)
-            } ?: throw EmptyMatchException(ProximityResponse("no_results", type, request.building, dimensions,
-                ProximityOrigin(request.originId, emptyList(), originShapes.map(Shape::source).distinct().take(5)),
-                emptyList(), 0, 0, false, listOf(unavailableOrigin)), unavailableOrigin)
-            val candidates = if (request.building != null && stem == null) emptyList() else candidates(model, type, stem)
+            val unresolved = references.filter { !model.containsResource(model.getResource(it.second)) }
+                .map { (field, id) -> UnresolvedReference(field, id, emptyList()) }
+            if (unresolved.isNotEmpty()) throw UnresolvedReferencesException(unresolved)
+            val candidates = if (request.building != null && stem == null) emptyList() else
+                request.targetIds?.distinct()?.filter { id ->
+                    stem == null || id.startsWith(stem) || model.listObjectsOfProperty(model.getResource(id),
+                        model.getProperty("https://paper.9bon.org/ontologies/citylink/1.0#locatedInCityObject"))
+                        .let { nodes -> try { nodes.toList().any { it.isURIResource && it.asResource().uri.startsWith(stem) } }
+                            finally { nodes.close() } }
+                } ?: candidates(model, type!!, stem)
             var truncated = candidates.size > CANDIDATE_LIMIT
-            var excluded = 0
-            var examined = 0
-            val collected = mutableListOf<NearbyEntity>()
+            val skipped = linkedSetOf<SkippedGeometry>()
+            val excludedTargets = mutableSetOf<String>()
+            val cache = mutableMapOf<String, List<Shape>>()
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            val originEntities = originShapes.map { it.entity }.toSet() + listOfNotNull(request.originId)
-            for (id in candidates.take(CANDIDATE_LIMIT).filter { it !in originEntities }) {
+            fun load(id: String): List<Shape> = cache.getOrPut(id) {
                 val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
-                if (remainingMs <= 0) { truncated = true; break }
-                val geometries = try { shapes(model, id, remainingMs) }
-                    catch (_: QueryCancelledException) { truncated = true; break }
-                examined++
-                val usable = geometries.mapNotNull { shape -> SpatialGeometry.distance(originPoint, shape.geometry, dimensions)?.let { shape to it } }
-                if (usable.isEmpty() || usable.size != geometries.size) { excluded++; continue }
-                val nearest = usable.minBy { it.second }
-                collected += NearbyEntity(id, name(model, id), nearest.second, listOf(nearest.first.source),
-                    SpatialGeometry.center(GeometryFactory().buildGeometry(usable.map { it.first.geometry }), dimensions)?.let { coordinateList(it, dimensions) })
+                if (remainingMs <= 0) throw QueryCancelledException()
+                shapes(model, id, remainingMs)
             }
-            val items = collected.sortedWith(compareBy<NearbyEntity> { it.distanceMeters }.thenBy { it.id }).take(request.limit)
+            val origins = mutableListOf<ProximityOrigin>()
+            val rows = mutableListOf<NearbyPair>()
+            var items = emptyList<NearbyEntity>()
+            var examined = 0
+            val originIds = request.originIds ?: listOf(request.originId)
+            try {
+                for ((index, originId) in originIds.withIndex()) {
+                    val originShapes = originId?.let(::load).orEmpty()
+                    val originPoint = inputPoint ?: originShapes.takeIf { it.isNotEmpty() }?.let {
+                        SpatialGeometry.center(GeometryFactory().buildGeometry(it.map(Shape::geometry)), dimensions)
+                    }
+                    origins += ProximityOrigin(originId, originPoint?.let { coordinateList(it, dimensions) }.orEmpty(),
+                        originShapes.map(Shape::source).distinct().take(5))
+                    if (originPoint == null) {
+                        skipped += SkippedGeometry(if (request.originIds == null) "originId" else "originIds[$index]",
+                            originId!!, "Origin has no usable geometry for the requested dimensions")
+                        continue
+                    }
+                    val originEntities = originShapes.map { it.entity }.toSet() + listOfNotNull(originId)
+                    val collected = mutableListOf<NearbyEntity>()
+                    for (id in candidates.take(CANDIDATE_LIMIT).filter { it !in originEntities }) {
+                        if (System.nanoTime() >= deadline) { truncated = true; break }
+                        val geometries = try { load(id) }
+                            catch (_: QueryCancelledException) { truncated = true; break }
+                        examined++
+                        val usable = geometries.mapNotNull { shape ->
+                            SpatialGeometry.distance(originPoint, shape.geometry, dimensions)?.let { shape to it }
+                        }
+                        if (usable.isEmpty() || usable.size != geometries.size) {
+                            excludedTargets += id
+                            request.targetIds?.indexOf(id)?.let { targetIndex ->
+                                skipped += SkippedGeometry("targetIds[$targetIndex]", id,
+                                    "Target has no usable geometry for the requested CRS/dimensions")
+                            }
+                            continue
+                        }
+                        val nearest = usable.minBy { it.second }
+                        collected += NearbyEntity(id, name(model, id), nearest.second, listOf(nearest.first.source),
+                            SpatialGeometry.center(GeometryFactory().buildGeometry(usable.map { it.first.geometry }), dimensions)
+                                ?.let { coordinateList(it, dimensions) })
+                    }
+                    val sorted = collected.sortedWith(compareBy<NearbyEntity> { it.distanceMeters }.thenBy { it.id })
+                    if (request.originIds == null) items = sorted.take(limit)
+                    else sorted.firstOrNull()?.let { target ->
+                        rows += NearbyPair(NearbyReference(originId!!, name(model, originId)),
+                            NearbyReference(target.id, target.name), target.distanceMeters)
+                    }
+                    if (System.nanoTime() >= deadline) { truncated = true; break }
+                }
+            } catch (_: QueryCancelledException) { truncated = true }
+            val ranked = rows.sortedWith(compareBy<NearbyPair> { it.distance }.thenBy { it.origin.id }.thenBy { it.target.id }).take(limit)
+            val excluded = excludedTargets.size
             val warnings = mutableListOf("Distances are geometric, not walkable routes. Stored geometry/location does not establish current device position.")
-            if (request.originId != null) warnings += "Entity origin uses its geometry envelope midpoint; this need not lie inside the entity. Target representativeCoordinates likewise denote envelope midpoints, not closest points."
+            if (request.coordinates == null) warnings += "Entity origin uses its geometry envelope midpoint; this need not lie inside the entity. Target representativeCoordinates likewise denote envelope midpoints, not closest points. Origin provenance lists at most five geometry sources."
             if (stem != null) warnings += "Building scope is its associated CityGML dataset; sensors are scoped by CityLink installation links."
             if (dimensions == 3) warnings += "3D uses stored Z values without vertical datum conversion; missing Z is excluded."
             if (excluded > 0) warnings += "$excluded candidates lacked geometry compatible with the requested CRS/dimensions."
-            if (originShapes.size > 5) warnings += "Origin provenance lists at most five geometry sources."
-            if (truncated) warnings += "Candidate count or five-second processing budget exceeded; only $examined candidates examined. Results do not establish the globally nearest object. Narrow building scope."
-            if (items.isEmpty()) warnings += "No usable target geometry was found in the examined candidates."
-            ProximityResponse(if (truncated) "partial" else if (items.isEmpty()) "no_results" else "ok", type, request.building, dimensions,
-                ProximityOrigin(request.originId, coordinateList(originPoint, dimensions), originShapes.map(Shape::source).distinct().take(5)),
-                items, minOf(candidates.size, CANDIDATE_LIMIT), excluded, truncated, warnings)
+            if (truncated) warnings += "Candidate count or five-second processing budget exceeded; only $examined origin-target pairs examined. Results do not establish the globally nearest object. Narrow building scope."
+            if (items.isEmpty() && ranked.isEmpty()) warnings += "No usable target geometry was found in the examined candidates."
+            ProximityResponse(if (truncated) "partial" else if (items.isEmpty() && ranked.isEmpty()) "no_results" else "ok",
+                type, request.building, dimensions,
+                origins.firstOrNull() ?: ProximityOrigin(request.originId, emptyList(), emptyList()),
+                items, minOf(candidates.size, CANDIDATE_LIMIT), excluded, truncated, warnings,
+                rows = ranked, skipped = skipped.toList(), origins = if (request.originIds != null) origins else emptyList())
         }
     }
 

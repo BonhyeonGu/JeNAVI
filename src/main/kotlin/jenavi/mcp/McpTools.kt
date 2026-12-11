@@ -170,11 +170,14 @@ class McpTools(
                     "things" to ids("Explicit Thing IDs selecting sensor fields") + ("maxItems" to 100)), emptyList()))),
             listOf("metric")),
         tool("find_nearby", "Find nearby windows, doors, rooms, sensors or buildings by straight-line distance in metres. " +
-            "The origin is either originId, any entity with usable geometry, or coordinates with their CRS. An entity origin uses a representative geometry centre. " +
-            "targetType selects the kind of object returned. Use building to narrow the search. " +
+            "Supply exactly one of originId, originIds or coordinates with their CRS. An entity origin uses a representative geometry centre. " +
+            "Compare many origins, for example every light against windows, in one call with originIds: one nearest target per origin, sorted by distance then origin ID then target ID. " +
+            "Supply exactly one of targetType or targetIds; use targetIds for a specific target such as one door. Entities without usable geometry are listed under skipped. Use building to narrow the search. " +
             "Results include distance, coordinate reference system, geometry provenance, and excluded or truncated results. Use plan_route for IndoorGML passage routes.",
             mapOf(
                 "originId" to string("ID of an entity with usable geometry, from find_entities or describe_entity"),
+                "originIds" to ids("Compare these origins in one call") + mapOf("minItems" to 1, "maxItems" to 50),
+                "targetIds" to ids("Explicit target entity IDs, such as one door") + mapOf("minItems" to 1, "maxItems" to 50),
                 "coordinates" to mapOf("type" to "array", "minItems" to 2, "maxItems" to 3,
                     "items" to mapOf("type" to "number"), "description" to "Origin coordinates in the given CRS; order is x, y, optional z"),
                 "crs" to choice("EPSG:5186", "OGC:CRS84").plus("description" to
@@ -184,8 +187,8 @@ class McpTools(
                 "building" to scope.getValue("building"),
                 "dimensions" to mapOf("type" to "integer", "minimum" to 2, "maximum" to 3,
                     "description" to "2 for horizontal distance, 3 for spatial distance where heights are known. Defaults to the coordinate count or 2 for entity origins."),
-                "limit" to integer(1, 50, 5)
-            ), listOf("targetType")
+                "limit" to (integer(1, 50) + ("description" to "Maximum total rows; defaults to the number of originIds, or 5 for one origin"))
+            )
         ) { args -> proximity.nearby(decode(args, ProximityRequest::class.java)) },
         tool("list_surfaces", "Page through MultiSurface geometry. Pass exactly one of entityId (direct geometry of any RDF entity, such as a room, wall or window) " +
             "or building (building and its exterior boundary surfaces). Use IDs from find_entities or describe_entity. " +
@@ -270,7 +273,7 @@ class McpTools(
             "get_latest_observations", "rank_observations", "get_observation_series", "aggregate_observations" ->
                 listOf("thing", "metric", "building", "floor", "space")
             "plan_route" -> listOf("building", "from", "to", "blockedSpaces", "blockedTransitions")
-            "find_nearby" -> listOf("originId", "building")
+            "find_nearby" -> listOf("originId", "originIds", "targetIds", "building")
             "list_surfaces" -> listOf("geometryId", "building", "entityId")
             "list_room_actuators" -> listOf("space")
             else -> return arguments

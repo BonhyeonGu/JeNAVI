@@ -269,7 +269,7 @@
         "operationId": "findNearby",
         "tags": ["Spatial"],
         "summary": "Find modeled entities by straight-line distance",
-        "description": "Search from an entity's representative geometry centre or an explicit position. Results are ordered by distance to stored target geometry in metres. In 3D, features without usable elevations are excluded. Refer to warnings and truncation before using results as an exhaustive ranking.",
+        "description": "Search from originId, originIds or coordinates with a CRS. Use targetType or explicit targetIds, such as one door. Multiple origins return one nearest target per origin; a single origin returns the nearest limit targets. Distances use entity geometry envelope midpoints and stored target geometry in metres. Entities without usable geometry are listed under skipped. Refer to warnings and truncation before using results as an exhaustive ranking.",
         "requestBody": {
           "required": true,
           "content": {
@@ -287,7 +287,7 @@
         "responses": {
           "200": { "description": "Ranked candidates and spatial provenance", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProximityResponse" } } } },
           "400": { "description": "Invalid origin, coordinate reference system, dimension or search parameters" },
-          "404": { "description": "The requested origin or building is unavailable" }
+          "404": { "description": "An origin, target or building is an unresolved reference" }
         }
       }
     },
@@ -1620,26 +1620,31 @@
       },
       "ProximityRequest": {
         "type": "object",
-        "required": ["targetType"],
-        "oneOf": [
-          { "required": ["originId"], "not": { "anyOf": [{ "required": ["coordinates"] }, { "required": ["crs"] }] } },
-          { "required": ["coordinates", "crs"], "not": { "required": ["originId"] } }
+        "allOf": [
+          { "oneOf": [
+            { "required": ["originId"], "not": { "anyOf": [{ "required": ["originIds"] }, { "required": ["coordinates"] }, { "required": ["crs"] }] } },
+            { "required": ["originIds"], "not": { "anyOf": [{ "required": ["originId"] }, { "required": ["coordinates"] }, { "required": ["crs"] }] } },
+            { "required": ["coordinates", "crs"], "not": { "anyOf": [{ "required": ["originId"] }, { "required": ["originIds"] }] } }
+          ] },
+          { "oneOf": [{ "required": ["targetType"] }, { "required": ["targetIds"] }] }
         ],
         "properties": {
           "originId": { "type": "string", "description": "Entity identifier returned by REST discovery." },
+          "originIds": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "string" }, "description": "Compare many origins in one call; one nearest target per usable origin." },
+          "targetIds": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "string" }, "description": "Explicit targets, for example a specific door. Use instead of targetType." },
           "coordinates": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3 },
           "crs": { "enum": ["EPSG:5186", "OGC:CRS84"], "description": "EPSG:5186 is easting, northing in metres in Jenavi. OGC:CRS84 is longitude, latitude in degrees. Optional Z is in metres in the dataset's vertical datum." },
           "targetType": { "enum": ["window", "door", "room", "sensor", "building"] },
           "building": { "type": "string", "description": "Optional canonical building dataset ID, name, CityGML model ID or IndoorGML ID (case-insensitive)." },
           "dimensions": { "type": "integer", "enum": [2, 3], "description": "Defaults to the coordinate count for a point and 2 for an entity." },
-          "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 5 }
+          "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum total rows; defaults to the number of originIds, or 5 for a single origin." }
         }
       },
       "ProximityResponse": {
         "type": "object",
         "properties": {
           "status": { "type": "string" },
-          "targetType": { "type": "string" },
+          "targetType": { "type": ["string", "null"] },
           "building": { "type": ["string", "null"] },
           "dimensions": { "type": "integer", "enum": [2, 3] },
           "crs": { "const": "EPSG:5186" },
@@ -1649,7 +1654,7 @@
             "type": "object",
             "properties": {
               "id": { "type": ["string", "null"] },
-              "coordinates": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3 },
+              "coordinates": { "type": "array", "items": { "type": "number" }, "minItems": 0, "maxItems": 3 },
               "sourceIds": { "type": "array", "items": { "type": "string" } }
             }
           },
@@ -1666,6 +1671,18 @@
               }
             }
           },
+          "origins": { "type": "array", "items": { "$ref": "#/components/schemas/ProximityResponse/properties/origin" }, "description": "Multi-origin coordinates and geometry provenance; source IDs are capped at five per origin." },
+          "rows": {
+            "type": "array", "description": "One nearest target per usable origin, sorted by distance, origin ID, then target ID.",
+            "items": { "type": "object", "properties": {
+              "origin": { "type": "object", "properties": { "id": { "type": "string" }, "name": { "type": "string" } } },
+              "target": { "type": "object", "properties": { "id": { "type": "string" }, "name": { "type": "string" } } },
+              "distance": { "type": "number", "minimum": 0, "description": "Straight-line distance in metres." }
+            } }
+          },
+          "skipped": { "type": "array", "items": { "type": "object", "properties": {
+            "field": { "type": "string" }, "id": { "type": "string" }, "reason": { "type": "string" }
+          } } },
           "candidateCount": { "type": "integer", "minimum": 0 },
           "excludedCount": { "type": "integer", "minimum": 0 },
           "candidateLimit": { "type": "integer", "minimum": 1 },
