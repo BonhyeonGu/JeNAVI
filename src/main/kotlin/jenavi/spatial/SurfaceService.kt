@@ -5,6 +5,10 @@ import jenavi.Ontology
 import jenavi.city.CityBuildingParts
 import jenavi.city.CityRepository
 import jenavi.city.CityService
+import jenavi.v1.EmptyMatchException
+import jenavi.v1.UnresolvedReference
+import jenavi.v1.UnresolvedReferencesException
+import jenavi.v1.closestCanonicalValues
 import org.apache.jena.query.ParameterizedSparqlString
 import org.apache.jena.query.QueryExecution
 import org.apache.jena.rdf.model.Model
@@ -35,53 +39,45 @@ data class SurfacePage<T>(
 @Service
 class SurfaceService(private val ontology: Ontology, private val city: CityService) {
     fun list(request: SurfaceRequest): SurfacePage<*> {
-        val (building, geometryId, cursor, limit, entityId) = request
-        requireValid((building != null) xor (entityId != null), "Supply exactly one of building or entityId")
-        requireValid(building == null || building.isNotBlank() && building.length <= ID_LIMIT,
-            "building must contain 1 to $ID_LIMIT characters")
-        requireValid(entityId == null || validIri(entityId), "entityId must be an absolute RDF IRI")
-        requireValid(limit in 1..20, "limit must be between 1 and 20")
-        requireValid(geometryId == null || validIri(geometryId), "geometryId must be an absolute RDF IRI")
-        val buildingIri = building?.takeIf(::validIri)
-        val datasetModel = building?.takeUnless(::validIri)?.let {
-            city.building(it)?.cityModelUri ?: notFound("Building dataset has no associated CityGML model")
-        }
-        val selection = building ?: "\u0000entity\u0000$entityId"
-        val scope = Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256")
-            .digest("$selection\u0000${geometryId.orEmpty()}".toByteArray(UTF_8)))
-        val position = cursor?.let { decodeCursor(it, scope) }
+        val (building, geometryId, _, limit, entityId) = request
+        val (scope, position) = validateArguments(request)
+        val cityModel = building?.let { city.resolveBuildingReference(it).cityModelUri }
         return ontology.readTx { graph ->
             val model = graph.baseModel
-            val entity = buildingIri?.let(model::getResource)
-            val root = entity?.takeIf { it.hasProperty(RDF.type, model.getResource(CityBuildingParts.BLDG + "Building")) }?.uri
-            val cityModel = datasetModel ?: entity?.takeIf {
-                it.hasProperty(RDF.type, model.getResource(CityRepository.CITY_CORE + "CityModel"))
-            }?.uri
-            if (entityId != null && !model.containsResource(model.getResource(entityId))) notFound("RDF entity not found")
-            if (building != null && root == null && cityModel == null) notFound("CityGML building or model not found")
+            if (entityId != null && !model.containsResource(model.getResource(entityId))) {
+                throw UnresolvedReferencesException(listOf(UnresolvedReference("entityId", entityId, emptyList())))
+            }
             if (geometryId == null) {
-                requireValid(position == null || validIri(position), "Invalid surface cursor")
-                val rows = references(model, root, cityModel, entityId, after = position, limit = limit + 1)
+                val rows = if (building != null && cityModel == null) emptyList() else
+                    references(model, cityModel, entityId, after = position, limit = limit + 1)
                 val items = rows.take(limit)
                 SurfacePage(building, null, items, if (rows.size > limit) encodeCursor(scope, items.last().id) else null,
                     entityId = entityId)
             } else {
-                if (references(model, root, cityModel, entityId, geometry = geometryId, limit = 1).isEmpty()) {
-                    notFound("MultiSurface was not found in the selected geometry scope")
-                }
                 val offset = position?.toIntOrNull() ?: 0
-                requireValid(position == null || offset > 0, "Invalid polygon cursor")
+                if ((building != null && cityModel == null) ||
+                    references(model, cityModel, entityId, geometry = geometryId, limit = 1).isEmpty()) {
+                    val multiSurface = model.getResource("http://www.opengis.net/ont/gml#MultiSurface")
+                    if (!model.contains(model.getResource(geometryId), RDF.type, multiSurface)) {
+                        val resources = model.listResourcesWithProperty(RDF.type, multiSurface)
+                        val suggestions = try {
+                            closestCanonicalValues(geometryId, resources.toList().filter { it.isURIResource }.map { it.uri })
+                        } finally { resources.close() }
+                        throw UnresolvedReferencesException(listOf(UnresolvedReference("geometryId", geometryId, suggestions)))
+                    }
+                    throw EmptyMatchException(SurfacePage<SurfacePolygon>(building, geometryId, emptyList(), null, entityId = entityId),
+                        "No surfaces matched the requested scope")
+                }
                 polygons(model, request, scope, offset)
             }
         }
     }
 
-    private fun references(model: Model, root: String?, cityModel: String?, entityId: String?, after: String? = null,
+    private fun references(model: Model, cityModel: String?, entityId: String?, after: String? = null,
                            geometry: String? = null, limit: Int): List<SurfaceReference> {
-        val rootPattern = if (root == null) "?cityModel core:CityModel.cityObjectMember/(grp:CityObjectGroup.groupMember|grp:Role.groupMember)* ?root ."
-            else "VALUES ?root { ?selectedRoot }"
         val ownerPattern = if (entityId != null) "VALUES ?owner { ?selectedEntity }" else """
-              $rootPattern ?root a bldg:Building .
+              ?cityModel core:CityModel.cityObjectMember/(grp:CityObjectGroup.groupMember|grp:Role.groupMember)* ?root .
+              ?root a bldg:Building .
               ?root bldg:AbstractBuilding.consistsOfBuildingPart* ?part .
               ?part a ?partType . VALUES ?partType { bldg:Building bldg:BuildingPart }
               ?part bldg:AbstractBuilding.boundedBy? ?owner .
@@ -106,7 +102,6 @@ class SurfaceService(private val ontology: Ontology, private val city: CityServi
               ${if (geometry == null) "" else "FILTER(?id = ?selectedGeometry)"}
             } GROUP BY ?id ORDER BY STR(?id) LIMIT $limit
         """.trimIndent())
-        root?.let { query.setIri("selectedRoot", it) }
         cityModel?.let { query.setIri("cityModel", it) }
         entityId?.let { query.setIri("selectedEntity", it) }
         after?.let { query.setLiteral("after", it) }
@@ -151,26 +146,42 @@ class SurfaceService(private val ontology: Ontology, private val city: CityServi
     private fun encodeCursor(scope: String, position: String): String =
         Base64.getUrlEncoder().withoutPadding().encodeToString("$scope:$position".toByteArray(UTF_8))
 
-    private fun decodeCursor(cursor: String, scope: String): String {
-        requireValid(cursor.length in 1..12000, "Invalid cursor")
-        val value = runCatching { String(Base64.getUrlDecoder().decode(cursor), UTF_8) }.getOrNull().orEmpty()
-        requireValid(value.startsWith("$scope:") && value.length > scope.length + 1, "Cursor must match the selected building or entity and geometryId")
-        return value.substring(scope.length + 1)
-    }
-
-    private fun validIri(value: String): Boolean = value.length in 1..ID_LIMIT &&
-        runCatching { URI(value).isAbsolute }.getOrDefault(false)
-
-    private fun requireValid(condition: Boolean, message: String) {
-        if (!condition) throw ResponseStatusException(HttpStatus.BAD_REQUEST, message)
-    }
-
-    private fun notFound(message: String): Nothing = throw ResponseStatusException(HttpStatus.NOT_FOUND, message)
     private fun invalidGeometry(message: String): Nothing = throw ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, message)
 
-    private companion object {
-        const val GEO = "http://www.opengis.net/ont/geosparql#"
-        const val ID_LIMIT = 2048
-        const val VERTEX_LIMIT = 1500
+    companion object {
+        private const val GEO = "http://www.opengis.net/ont/geosparql#"
+        private const val ID_LIMIT = 2048
+        private const val VERTEX_LIMIT = 1500
+
+        internal fun validateArguments(request: SurfaceRequest): Pair<String, String?> {
+            val (building, geometryId, cursor, limit, entityId) = request
+            requireValid((building != null) xor (entityId != null), "Supply exactly one of building or entityId")
+            requireValid(building == null || building.isNotBlank() && building.length <= ID_LIMIT,
+                "building must contain 1 to $ID_LIMIT characters")
+            requireValid(entityId == null || validIri(entityId), "entityId must be an absolute RDF IRI")
+            requireValid(limit in 1..20, "limit must be between 1 and 20")
+            requireValid(geometryId == null || validIri(geometryId), "geometryId must be an absolute RDF IRI")
+            val selection = building ?: "\u0000entity\u0000$entityId"
+            val scope = Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256")
+                .digest("$selection\u0000${geometryId.orEmpty()}".toByteArray(UTF_8)))
+            val position = cursor?.let { decodeCursor(it, scope) }
+            if (geometryId == null) requireValid(position == null || validIri(position), "Invalid surface cursor")
+            else requireValid(position == null || (position.toIntOrNull() ?: 0) > 0, "Invalid polygon cursor")
+            return scope to position
+        }
+
+        private fun decodeCursor(cursor: String, scope: String): String {
+            requireValid(cursor.length in 1..12000, "Invalid cursor")
+            val value = runCatching { String(Base64.getUrlDecoder().decode(cursor), UTF_8) }.getOrNull().orEmpty()
+            requireValid(value.startsWith("$scope:") && value.length > scope.length + 1, "Cursor must match the selected building or entity and geometryId")
+            return value.substring(scope.length + 1)
+        }
+
+        private fun validIri(value: String): Boolean = value.length in 1..ID_LIMIT &&
+            runCatching { URI(value).isAbsolute }.getOrDefault(false)
+
+        private fun requireValid(condition: Boolean, message: String) {
+            if (!condition) throw ResponseStatusException(HttpStatus.BAD_REQUEST, message)
+        }
     }
 }

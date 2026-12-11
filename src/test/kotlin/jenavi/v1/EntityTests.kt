@@ -44,7 +44,10 @@ class EntityTests {
             assertEquals("101dong", found.items.single().building?.id)
             assertEquals(roomUri, service.search(id = r("room").uri).items.single().id)
             assertEquals(1, service.search(type = "space").total)
-            assertTrue(service.search(type = "space", building = "102dong").items.isEmpty())
+            val unresolved = assertThrows(UnresolvedReferencesException::class.java) {
+                service.search(type = "space", building = "102dong")
+            }
+            assertEquals(listOf(UnresolvedReference("building", "102dong", listOf("101dong"))), unresolved.unresolved)
         } finally { model.close() }
     }
 
@@ -81,9 +84,11 @@ class EntityTests {
             assertTrue(service.search(type = "actuator", space = "urn:observed").items.isEmpty())
             assertEquals("urn:metric", service.search(q = "temperature", type = "metric").items.single().id)
             assertEquals("urn:device", service.search(q = "MULTI SENSOR").items.single().id)
-            assertTrue(service.search(building = "unknown").items.isEmpty())
-
-            val http = MockMvcBuilders.standaloneSetup(EntityController(service)).build()
+            val http = MockMvcBuilders.standaloneSetup(EntityController(service))
+                .setControllerAdvice(UnresolvedReferenceAdvice()).build()
+            http.perform(get("/api/v1/entities").param("building", "unknown"))
+                .andExpect(status().isNotFound)
+                .andExpect(jsonPath("$.message").value("Unresolved reference: building = unknown"))
             http.perform(get("/api/v1/entities").param("id", "urn:device"))
                 .andExpect(status().isOk)
                 .andExpect(jsonPath("$.items[0].installedSpaces[0].id").value("urn:installation"))

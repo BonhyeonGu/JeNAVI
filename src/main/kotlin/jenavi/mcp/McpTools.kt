@@ -38,6 +38,10 @@ class McpTools(
     surfaces: SurfaceService,
     @Value("\${JENAVI_MCP_ENABLE_SPARQL:false}") enableSparql: Boolean = false
 ) {
+    private companion object {
+        const val REFERENCE_STATUS = " Unknown IDs or names return status unresolved with suggestions; empty means valid inputs with no matching data."
+    }
+
     private class Tool(
         val name: String, val description: String, val schema: JsonNode, readOnly: Boolean,
         val run: (JsonNode) -> Any
@@ -49,8 +53,10 @@ class McpTools(
         )
     }
 
+    private val references = McpReferences(entities, sta, mapper, observations)
+
     private val scope = mapOf(
-        "building" to string("Building ID from find_entities (building.id)"),
+        "building" to string("Canonical building dataset ID, name, CityGML model ID or IndoorGML ID (case-insensitive)"),
         "floor" to string("Floor ID from find_entities (floor.id)"),
         "space" to string("Space ID from find_entities (items[].id)")
     )
@@ -180,7 +186,7 @@ class McpTools(
             "Without geometryId, returns surface IDs. Pass one returned ID as geometryId to page its complete polygon rings, including holes. " +
             "When asked for the next page, pass nextCursor as cursor with the same entityId or building and geometryId. A null nextCursor marks the end. " +
             "The presence of these surfaces does not establish a closed solid.",
-            mapOf("building" to string("Building dataset ID or CityGML building/CityModel ID returned by find_entities"),
+            mapOf("building" to string("Canonical building dataset ID, name, CityGML model ID or IndoorGML ID (case-insensitive)"),
                 "entityId" to string("RDF entity ID, such as a room, wall or window ID. Use instead of building."),
                 "geometryId" to string("Optional MultiSurface ID from this tool"),
                 "cursor" to string("Opaque nextCursor from the preceding page with the same selection"),
@@ -219,7 +225,7 @@ class McpTools(
             "Use find_entities with type=actuator and the intended device and space to identify it. Pass its capabilities[].id unchanged " +
             "and use that capability's parameter definition. Ask which device to use if the request is ambiguous. " +
             "Returns a Task ID and command status. Use get_task_status after collection to check processing. " +
-            "If the outcome is unknown, check Task history before submitting again.",
+            "If the outcome is unknown, check Task history before submitting again." + REFERENCE_STATUS,
             mapper.valueToTree(objectSchema(mapOf(
                 "capability" to string("Tasking capability ID from find_entities capabilities[].id"),
                 "parameters" to mapOf("type" to "object", "additionalProperties" to true,
@@ -244,7 +250,9 @@ class McpTools(
     fun call(name: String, arguments: JsonNode): Any {
         val tool = tools.getValue(name)
         validate(arguments, tool.schema, "arguments")
-        val result = tool.run(expandArguments(name, arguments as ObjectNode))
+        val expanded = expandArguments(name, arguments as ObjectNode)
+        references.validate(name, arguments, expanded)
+        val result = markEmpty(name, mapper.valueToTree<ObjectNode>(tool.run(expanded)))
         if (arguments.path("includeIris").asBoolean(false)) return result
         return McpAliases.compactResponse(mapper.valueToTree<JsonNode>(result))
     }
@@ -295,7 +303,7 @@ class McpTools(
 
     private fun tool(name: String, description: String, properties: Map<String, Any>,
                      required: List<String> = emptyList(), run: (JsonNode) -> Any) =
-        Tool(name, description, mapper.valueToTree(objectSchema(properties, required)), readOnly = true, run)
+        Tool(name, description + if (name == "query_sparql") "" else REFERENCE_STATUS, mapper.valueToTree(objectSchema(properties, required)), readOnly = true, run)
 
     /** One MCP tool per observation mode; all share ObservationService and the REST contract. */
     private fun observationTool(name: String, mode: String, description: String, properties: Map<String, Any>,

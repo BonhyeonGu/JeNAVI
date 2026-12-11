@@ -1,0 +1,286 @@
+package jenavi.mcp
+
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import jenavi.Ontology
+import jenavi.city.CityBuildingParts
+import jenavi.city.CityRepository
+import jenavi.city.CityService
+import jenavi.spatial.ProximityService
+import jenavi.spatial.SurfaceService
+import jenavi.sta.StaCollectionStatus
+import jenavi.sta.StaLatestObservation
+import jenavi.sta.StaObservationRdf
+import jenavi.sta.StaObservationService
+import jenavi.v1.EntityService
+import jenavi.v1.ObservationService
+import jenavi.v1.RouteController
+import jenavi.v1.TaskService
+import org.apache.jena.ontology.OntModelSpec
+import org.apache.jena.query.Dataset
+import org.apache.jena.query.DatasetFactory
+import org.apache.jena.rdf.model.ModelFactory
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import org.mockito.Mockito
+import org.springframework.mock.web.MockHttpServletRequest
+import java.io.StringReader
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+
+class McpUnresolvedReferencesTest {
+    private val mapper = jacksonObjectMapper()
+    private val datasetId = "SMARTCITY_LAB__RV2024__mod-IFC4x3"
+    private val buildingName = "Smart City Lab"
+    private val indoorId = "indoorgml:$datasetId/IF_$datasetId"
+    private val cityModelId = "citygml:${datasetId}_pre"
+    private val city = McpAliases.expand(cityModelId)
+    private val room = "citygml:${datasetId}_pre#room"
+    private val thing = "sta:Things(101)"
+    private val stream = McpAliases.expand("sta:Datastreams(101)")
+    private val now = Instant.parse("2026-11-21T00:00:00Z")
+    private val model = ModelFactory.createOntologyModel(OntModelSpec.OWL_MEM).apply {
+        read(StringReader("""
+            @prefix ig: <${CityRepository.IGML}> .
+            @prefix core: <${CityRepository.CITY_CORE}> .
+            @prefix bldg: <${CityBuildingParts.BLDG}> .
+            @prefix sta: <${StaObservationRdf.NS}> .
+            @prefix link: <https://paper.9bon.org/ontologies/citylink/1.0#> .
+            @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+            @prefix gml: <http://www.opengis.net/ont/gml#> .
+            <${McpAliases.expand(indoorId)}> a ig:IndoorFeatures ;
+                ig:name "$buildingName" ; ig:primalSpaceFeatures <urn:test:primal> .
+            <urn:test:primal> ig:cellSpaceMember <urn:test:cell> .
+            <urn:test:cell> a ig:CellSpace ; ig:name "Room" ;
+                ig:externalReference <urn:test:external> .
+            <urn:test:external> ig:uri <$city#room> .
+            <$city> a core:CityModel ; core:CityModel.cityObjectMember <$city#building> .
+            <$city#building> a bldg:Building ; geo:hasGeometry <$city#surface> .
+            <$city#room> a bldg:Room .
+            <$city#surface> a gml:MultiSurface ;
+                geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/5186> MULTIPOLYGON (((200000 500000, 200010 500000, 200010 500010, 200000 500000)))" .
+            <${McpAliases.expand(thing)}> a sta:Thing ; sta:name "Temperature sensor" ;
+                link:locatedInCityObject <$city#room> .
+            <$stream> a sta:Datastream ; sta:thing <${McpAliases.expand(thing)}> ;
+                sta:observedProperty <urn:test:temperature> ;
+                sta:resultType '{"name":"temperature","uom":{"symbol":"°C"}}' .
+            <urn:test:temperature> a sta:ObservedProperty ; sta:name "Temperature" .
+        """.trimIndent()), null, "TURTLE")
+    }
+    private val dataset = DatasetFactory.create(model.baseModel).apply {
+        addNamedModel("urn:jenavi:ontology", model.baseModel)
+    }
+    private val sta = Mockito.mock(StaObservationService::class.java) { invocation ->
+        when {
+            invocation.method.name.startsWith("readCombinedDataset") ->
+                invocation.getArgument<(Dataset) -> Any?>(0)(dataset)
+            invocation.method.name.startsWith("historyStart") -> now.minusSeconds(3600)
+            invocation.method.name == "collectionStatus" -> StaCollectionStatus(true, "connected")
+            invocation.method.name == "latestObservations" -> mapOf(
+                stream to StaLatestObservation(McpAliases.expand("sta:Observations(101)"),
+                    mapper.readTree("20.0"), now.minusSeconds(10)))
+            else -> Mockito.RETURNS_DEFAULTS.answer(invocation)
+        }
+    }
+    private val ontology = Ontology(model)
+    private val cities = CityService(CityRepository(ontology))
+    private val observations = ObservationService(ontology, sta, cities, mapper).apply {
+        clock = Clock.fixed(now, ZoneOffset.UTC)
+    }
+    private val controller = McpController(mapper, McpTools(mapper, EntityService(ontology, cities),
+        observations, RouteController(cities), TaskService(ontology, mapper), sta,
+        McpEntityInspector(sta), ProximityService(ontology, cities, mapper), SurfaceService(ontology, cities)))
+
+    @AfterEach
+    fun closeDataset() = dataset.close()
+
+    @Test
+    fun `noncanonical building identifier returns a normal unresolved reference with the dataset suggestion`() {
+        val given = "citygml:$datasetId"
+        val result = call("find_entities", mapOf("building" to given, "type" to "actuator"))
+        val payload = result.path("structuredContent")
+        assertFalse(result.path("isError").asBoolean())
+        assertEquals(payload, mapper.readTree(result.at("/content/0/text").asText()))
+        assertEquals("unresolved", payload.path("status").asText())
+        val unresolved = payload.path("unresolved").single()
+        assertEquals("building", unresolved.path("field").asText())
+        assertEquals(given, unresolved.path("value").asText())
+        assertEquals(datasetId, unresolved.path("suggestions").single().asText())
+    }
+
+    @Test
+    fun `all canonical building forms resolve across search observations proximity surfaces and routes`() {
+        for (building in listOf(datasetId, buildingName.lowercase(), cityModelId, indoorId)) {
+            val scope = mapOf("building" to building)
+            val discovered = payload("find_entities", scope + ("type" to "building"))
+            assertEquals(cityModelId, discovered.at("/items/0/id").asText(), building)
+            val latest = payload("get_latest_observations", scope)
+            assertEquals(thing, latest.at("/items/0/thing").asText(), building)
+            assertEquals(20.0, latest.at("/items/0/value").asDouble(), building)
+            assertFalse(latest.has("status"), building)
+            val nearby = payload("find_nearby", scope + mapOf("coordinates" to listOf(200000.0, 500000.0),
+                "crs" to "EPSG:5186", "targetType" to "building"))
+            assertEquals("$cityModelId#building", nearby.at("/items/0/id").asText(), building)
+            val surfaces = payload("list_surfaces", scope)
+            assertEquals("$cityModelId#surface", surfaces.at("/items/0/id").asText(), building)
+            val route = payload("plan_route", scope + mapOf("from" to room, "to" to room))
+            assertEquals(0, route.at("/candidates/0/transitionCount").asInt(-1), building)
+        }
+    }
+
+    @Test
+    fun `unknown thing is an unresolved reference while a known thing can have an empty interval`() {
+        val unknown = "sta:Things(102)"
+        val latest = payload("get_latest_observations", mapOf("thing" to unknown))
+        assertEquals("unresolved", latest.path("status").asText())
+        assertEquals("thing", latest.at("/unresolved/0/field").asText())
+        assertEquals(unknown, latest.at("/unresolved/0/value").asText())
+        assertEquals(thing, latest.at("/unresolved/0/suggestions/0").asText())
+        val series = payload("get_observation_series", mapOf("thing" to thing,
+            "from" to now.minusSeconds(600).toString(), "to" to now.minusSeconds(300).toString()))
+        assertEquals("empty", series.path("status").asText())
+        assertTrue(series.path("reason").asText().isNotBlank())
+        assertEquals(1, series.path("matchedFields").asInt())
+        assertEquals(0, series.at("/items/0/sampleCount").asInt(-1))
+    }
+
+    @Test
+    fun `reports both unresolved fields from the same call`() {
+        val latest = payload("get_latest_observations", mapOf("building" to "missing building",
+            "thing" to "sta:Things(102)"))
+        assertEquals("unresolved", latest.path("status").asText())
+        assertEquals(mapOf("building" to "missing building", "thing" to "sta:Things(102)"),
+            latest.path("unresolved").associate { it.path("field").asText() to it.path("value").asText() })
+    }
+
+    @Test
+    fun `reports unresolved references in aggregation groups and route exclusions`() {
+        val groups = listOf(mapOf("things" to listOf(thing, "sta:Things(102)")), mapOf("space" to "urn:no-room"))
+        val aggregation = payload("aggregate_observations", mapOf("metric" to "Temperature",
+            "lookbackSeconds" to 600, "groups" to groups))
+        assertEquals("unresolved", aggregation.path("status").asText())
+        assertEquals(mapOf("groups[0].things[1]" to "sta:Things(102)", "groups[1].space" to "urn:no-room"),
+            aggregation.path("unresolved").associate { it.path("field").asText() to it.path("value").asText() })
+
+        val route = payload("plan_route", mapOf("building" to datasetId, "from" to "urn:no-start", "to" to "urn:no-target",
+            "blockedSpaces" to listOf(room, "urn:no-room"), "blockedTransitions" to listOf("urn:no-transition")))
+        assertEquals("unresolved", route.path("status").asText())
+        assertEquals(mapOf("from" to "urn:no-start", "to" to "urn:no-target",
+            "blockedSpaces[1]" to "urn:no-room", "blockedTransitions[0]" to "urn:no-transition"),
+            route.path("unresolved").associate { it.path("field").asText() to it.path("value").asText() })
+    }
+
+    @Test
+    fun `graph and geometry inputs use unresolved reference results`() {
+        val calls = listOf(
+            Triple("describe_entity", mapOf("id" to "urn:no-entity"), setOf("id")),
+            Triple("find_entities", mapOf("id" to "urn:no-entity"), setOf("id")),
+            Triple("find_nearby", mapOf("originId" to "urn:no-origin", "targetType" to "room"), setOf("originId")),
+            Triple("list_surfaces", mapOf("entityId" to "urn:no-entity", "geometryId" to "urn:no-geometry"),
+                setOf("entityId", "geometryId"))
+        )
+        for ((name, arguments, fields) in calls) {
+            val result = payload(name, arguments)
+            assertEquals("unresolved", result.path("status").asText(), name)
+            assertEquals(fields, result.path("unresolved").map { it.path("field").asText() }.toSet(), name)
+        }
+    }
+
+    @Test
+    fun `a known geometry outside the entity scope is an empty match`() {
+        val geometry = "$cityModelId#surface"
+        val result = payload("list_surfaces", mapOf("entityId" to room, "geometryId" to geometry))
+        assertEquals("empty", result.path("status").asText())
+        assertEquals(geometry, result.path("geometryId").asText())
+        assertEquals(room, result.path("entityId").asText())
+        assertTrue(result.path("items").isArray)
+        assertTrue(result.path("items").isEmpty)
+        assertTrue(result.path("reason").asText().isNotBlank())
+    }
+
+    @Test
+    fun `malformed times and invalid ranges remain tool errors with an unresolved thing`() {
+        val times = listOf(
+            mapOf("from" to "yesterday"),
+            mapOf("from" to now.toString(), "to" to now.minusSeconds(1).toString()),
+            mapOf("lookbackSeconds" to -1)
+        )
+        for (interval in times) {
+            val result = call("get_observation_series", interval + ("thing" to "sta:Things(102)"))
+            assertTrue(result.path("isError").asBoolean(), result.toString())
+        }
+    }
+
+    @Test
+    fun `a known aggregation group with no matching fields is an empty match`() {
+        val otherThing = "sta:Things(103)"
+        model.read(StringReader("<${McpAliases.expand(otherThing)}> a <${StaObservationRdf.NS}Thing> ."), null, "TURTLE")
+
+        val result = payload("aggregate_observations", mapOf("metric" to "Temperature", "lookbackSeconds" to 600,
+            "groups" to listOf(mapOf("things" to listOf(otherThing)))))
+
+        assertEquals("empty", result.path("status").asText())
+        assertEquals("no_common_buckets", result.at("/aggregation/status").asText())
+        assertEquals(otherThing, result.at("/aggregation/groups/0/group/things/0").asText())
+        assertEquals(0, result.at("/aggregation/groups/0/fieldCount").asInt(-1))
+    }
+
+    @Test
+    fun `known route endpoint in another building is an empty match`() {
+        val outsideScope = "urn:test:other-cell"
+        model.read(StringReader("""
+            @prefix ig: <${CityRepository.IGML}> .
+            <${McpAliases.expand("indoorgml:other/IF_other")}> a ig:IndoorFeatures ; ig:primalSpaceFeatures <urn:test:other-primal> .
+            <urn:test:other-primal> ig:cellSpaceMember <$outsideScope> .
+            <$outsideScope> a ig:CellSpace .
+        """.trimIndent()), null, "TURTLE")
+
+        val result = payload("plan_route", mapOf("building" to datasetId, "from" to room, "to" to outsideScope))
+
+        assertEquals("empty", result.path("status").asText())
+        assertEquals(datasetId, result.path("building").asText())
+        assertTrue(result.path("candidates").isArray)
+        assertTrue(result.path("candidates").isEmpty)
+    }
+
+    @Test
+    fun `invalid options remain tool errors with unresolved spatial references`() {
+        val calls = listOf(
+            "describe_entity" to mapOf("id" to "urn:no-entity", "view" to "properties", "attributeName" to "Dimensions.Area"),
+            "list_surfaces" to mapOf("entityId" to "urn:no-owner", "geometryId" to "urn:no-geometry", "cursor" to "invalid"),
+            "find_nearby" to mapOf("building" to "no building", "targetType" to "room",
+                "coordinates" to listOf(200.0, 50.0), "crs" to "OGC:CRS84")
+        )
+        calls.forEach { (name, args) ->
+            val result = call(name, args)
+            assertTrue(result.path("isError").asBoolean(), result.toString())
+        }
+    }
+
+    @Test
+    fun `unresolved geometry owner suggests a nearby canonical window identifier`() {
+        model.read(StringReader("<$city#window2> a <${CityBuildingParts.BLDG}Window> ."), null, "TURTLE")
+
+        val result = payload("list_surfaces", mapOf("entityId" to "$cityModelId#window22"))
+
+        assertEquals("unresolved", result.path("status").asText())
+        assertEquals("$cityModelId#window2", result.at("/unresolved/0/suggestions/0").asText())
+    }
+
+    private fun payload(name: String, arguments: Map<String, Any>): JsonNode {
+        val result = call(name, arguments)
+        assertFalse(result.path("isError").asBoolean(), result.toString())
+        return result.path("structuredContent")
+    }
+
+    private fun call(name: String, arguments: Map<String, Any>): JsonNode {
+        val request = MockHttpServletRequest().apply {
+            addHeader("MCP-Protocol-Version", "2025-11-25")
+            setContent(mapper.writeValueAsBytes(mapOf("jsonrpc" to "2.0", "id" to 1,
+                "method" to "tools/call", "params" to mapOf("name" to name, "arguments" to arguments))))
+        }
+        return mapper.valueToTree<JsonNode>(controller.post(request).body).path("result")
+    }
+}

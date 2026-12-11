@@ -14,9 +14,24 @@ internal data class BuildingData(
     val levels: List<CityLevel>, val previewFaces: List<List<List<Double>>>
 )
 
+internal data class BuildingReference(
+    val id: String, val name: String, val cityModelUri: String?, val indoorUri: String
+)
+
+internal fun displayName(sourceName: String) = sourceName.replace('_', ' ').trim()
+
 /** All Jena access stays inside the ontology read transaction; only detached values leave it. */
 @Repository
 class CityRepository(private val ontology: Ontology) {
+    internal fun buildingReferences(): List<BuildingReference> = ontology.readTx { ontologyModel ->
+        val model = ontologyModel.baseModel
+        val cityModels = cityModels(model)
+        typed(model, IGML + "IndoorFeatures").map { building ->
+            val id = datasetId(building)
+            BuildingReference(id, displayName(literal(building, "name") ?: id), cityModels[id]?.uri, building.uri)
+        }.sortedBy { it.id }
+    }
+
     internal fun readResource(uri: String): CityResourceDetail = ontology.readTx { ontologyModel ->
         val model = ontologyModel.baseModel
         val resource = model.getResource(uri)
@@ -54,9 +69,7 @@ class CityRepository(private val ontology: Ontology) {
         val model = ontologyModel.baseModel
         val indoor = typed(model, IGML + "IndoorFeatures").filter { id == null || datasetId(it) == id }
         if (indoor.isEmpty()) return@readTx emptyList()
-        val cityModels = typed(model, CITY_CORE + "CityModel").associateBy {
-            it.uri.substringBefore('#').substringAfterLast('/').removeSuffix("_pre")
-        }
+        val cityModels = cityModels(model)
         indoor.map { building ->
             val faceGroups = mutableListOf<List<List<List<Double>>>>()
             val spaces = resources(building, "primalSpaceFeatures")
@@ -121,6 +134,10 @@ class CityRepository(private val ontology: Ontology) {
     }
 
     private fun datasetId(resource: Resource) = resource.uri.substringBeforeLast('/').substringAfterLast('/')
+
+    private fun cityModels(model: Model) = typed(model, CITY_CORE + "CityModel").associateBy {
+        it.uri.substringBefore('#').substringAfterLast('/').removeSuffix("_pre")
+    }
 
     private fun typed(model: Model, type: String): List<Resource> {
         val iterator = model.listResourcesWithProperty(RDF.type, model.getResource(type))

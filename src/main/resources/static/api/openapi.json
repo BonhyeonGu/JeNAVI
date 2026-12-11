@@ -3,7 +3,7 @@
   "info": {
     "title": "Jenavi developer API",
     "version": "1.0.0",
-    "description": "Curated machine-readable REST contract for developers and coding harnesses. Start with entity discovery, reuse returned IDs, then query observations, routes or Tasks. SPARQL exposes arbitrary RDF relationships. This contract intentionally omits administrative and ingestion endpoints. MCP tool discovery and this REST contract are separate interfaces. REST accepts the compact MCP identifiers (citygml:…, indoorgml:…, sta:…) as well as full IRIs and returns full IRIs. Examples illustrate payload structure, not guaranteed current data or authorization."
+    "description": "Curated machine-readable REST contract for developers and coding harnesses. Start with entity discovery, reuse returned IDs, then query observations, routes or Tasks. SPARQL exposes arbitrary RDF relationships. This contract intentionally omits administrative and ingestion endpoints. MCP tool discovery and this REST contract are separate interfaces. Building selectors accept exactly the dataset ID, name, CityGML model ID or IndoorGML ID, case-insensitively. Unresolved references return HTTP 404 with a message naming the field and supplied value. REST accepts the compact MCP identifiers (citygml:…, indoorgml:…, sta:…) as well as full IRIs and returns full IRIs. Examples illustrate payload structure, not guaranteed current data or authorization."
   },
   "servers": [
     {
@@ -67,10 +67,9 @@
             "schema": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 2048,
-              "description": "Use the exact REST identifier returned by discovery. RDF IRIs identify resources; they are not necessarily downloadable URLs. Compact MCP identifiers such as citygml:… are also accepted."
+              "maxLength": 2048
             },
-            "description": "Restrict discovery by the corresponding catalog relationship."
+            "description": "Restrict discovery to a canonical building dataset ID, name, CityGML model ID or IndoorGML ID (case-insensitive)."
           },
           {
             "name": "floor",
@@ -155,6 +154,9 @@
           },
           "400": {
             "description": "Invalid request, unsupported mode/filter/window, incompatible units, or unknown selected resource. Error body follows the server error handler and is not a stable domain DTO."
+          },
+          "404": {
+            "description": "Unresolved building reference. The JSON message names the field and supplied value."
           }
         }
       }
@@ -252,7 +254,7 @@
             "description": "Invalid request, unsupported mode/filter/window, incompatible units, or unknown selected resource. Error body follows the server error handler and is not a stable domain DTO."
           },
           "404": {
-            "description": "Requested building was not found."
+            "description": "Unresolved building reference; message names the field and supplied value."
           },
           "500": {
             "description": "Observation query failed."
@@ -295,7 +297,7 @@
         "description": "Supply exactly one of entityId or building. entityId returns MultiSurfaces directly linked by geo:hasGeometry to any RDF entity, regardless of its class. building traverses building exterior geometry. Supply a returned geometryId to read complete polygons, including interior rings. Pass nextCursor unchanged with the same entity or building and geometryId to continue. Null marks the final page. These surfaces require closure and topology checks before volume calculation.",
         "parameters": [
           { "name": "entityId", "in": "query", "description": "Full RDF entity IRI, or its compact MCP identifier, whose directly linked MultiSurfaces are requested. Supply exactly one of entityId or building.", "schema": { "type": "string", "format": "uri", "minLength": 1, "maxLength": 2048 } },
-          { "name": "building", "in": "query", "description": "Building dataset ID from entity discovery (building.id), or a full CityGML Building or CityModel IRI. Supply exactly one of entityId or building.", "schema": { "type": "string", "minLength": 1, "maxLength": 2048 } },
+          { "name": "building", "in": "query", "description": "Canonical building dataset ID, name, CityGML model ID or IndoorGML ID (case-insensitive). Supply exactly one of entityId or building.", "schema": { "type": "string", "minLength": 1, "maxLength": 2048 } },
           { "name": "geometryId", "in": "query", "description": "Geometry identifier returned by this endpoint. Selects polygon pages.", "schema": { "type": "string" } },
           { "name": "cursor", "in": "query", "description": "Opaque continuation token bound to the entity or building and geometry selection.", "schema": { "type": "string" } },
           { "name": "limit", "in": "query", "description": "Maximum surfaces or complete polygons per page. Polygon pages may yield fewer items to keep the page within 1500 coordinate positions.", "schema": { "type": "integer", "minimum": 1, "maximum": 20, "default": 5 } }
@@ -352,7 +354,7 @@
             "description": "Invalid request, unsupported mode/filter/window, incompatible units, or unknown selected resource. Error body follows the server error handler and is not a stable domain DTO."
           },
           "404": {
-            "description": "Building not found."
+            "description": "Unresolved building reference; message names the field and supplied value."
           }
         }
       }
@@ -981,7 +983,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 2048,
-                "description": "Use the exact REST identifier returned by discovery. RDF IRIs identify resources; they are not necessarily downloadable URLs. Compact MCP identifiers such as citygml:… are also accepted."
+                "description": "Canonical building dataset ID, name, CityGML model ID or IndoorGML ID (case-insensitive)."
               },
               {
                 "type": "null"
@@ -1598,7 +1600,7 @@
           "coordinates": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3 },
           "crs": { "enum": ["EPSG:5186", "OGC:CRS84"], "description": "EPSG:5186 is easting, northing in metres in Jenavi. OGC:CRS84 is longitude, latitude in degrees. Optional Z is in metres in the dataset's vertical datum." },
           "targetType": { "enum": ["window", "door", "room", "sensor", "building"] },
-          "building": { "type": "string", "description": "Optional building dataset ID from entity discovery (building.id)." },
+          "building": { "type": "string", "description": "Optional canonical building dataset ID, name, CityGML model ID or IndoorGML ID (case-insensitive)." },
           "dimensions": { "type": "integer", "enum": [2, 3], "description": "Defaults to the coordinate count for a point and 2 for an entity." },
           "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 5 }
         }
@@ -1691,7 +1693,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 256,
-            "description": "Building catalog key from EntityItem.building.id or its aliases, not necessarily the building RDF IRI."
+            "description": "Canonical building dataset ID, name, CityGML model ID or IndoorGML ID (case-insensitive)."
           },
           "from": {
             "type": "string",

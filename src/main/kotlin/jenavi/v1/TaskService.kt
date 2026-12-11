@@ -44,7 +44,7 @@ class TaskService(
         val live = try { sta?.liveTask(id) } catch (_: IOException) {
             throw ResponseStatusException(HttpStatus.BAD_GATEWAY, "Task is not in the RDF archive yet and STA could not be read")
         }
-        return live ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "Task is not in the RDF archive or STA")
+        return live ?: throw unresolved("id", id.toString(), "Task")
     }
 
     fun submit(request: TaskRequest): TaskSubmission {
@@ -57,8 +57,19 @@ class TaskService(
             model.baseModel.contains(model.createResource("$STA_TASK_BASE/TaskingCapabilities(${request.capabilityId})"),
                 RDF.type, model.createResource(StaActuationRdf.NS + "TaskingCapability"))
         }
-        if (!known) throw ResponseStatusException(HttpStatus.NOT_FOUND, "Tasking capability not found in RDF")
+        if (!known) throw unresolved("capabilityId", request.capabilityId.toString(), "TaskingCapability")
         // Plane validates current parameter definitions before creating and dispatching the Task.
         return PlaneTaskClient(planeBase, username, password, allowHttp, mapper).submit(request)
+    }
+    private fun unresolved(field: String, value: String, type: String): UnresolvedReferencesException {
+        val candidates = ontology.readTx { model ->
+            val subjects = model.baseModel.listResourcesWithProperty(RDF.type, model.createResource(StaActuationRdf.NS + type))
+            try {
+                subjects.toList().filter { it.isURIResource }.map {
+                    if (type == "TaskingCapability") it.uri else it.uri.substringAfterLast('(').substringBefore(')')
+                }
+            } finally { subjects.close() }
+        }
+        return UnresolvedReferencesException(listOf(UnresolvedReference(field, value, closestCanonicalValues(value, candidates))))
     }
 }

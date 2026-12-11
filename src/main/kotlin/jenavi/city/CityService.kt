@@ -1,5 +1,8 @@
 package jenavi.city
 
+import jenavi.v1.UnresolvedReference
+import jenavi.v1.UnresolvedReferencesException
+import jenavi.v1.closestCanonicalValues
 import org.springframework.stereotype.Service
 import org.springframework.http.HttpStatus
 import org.springframework.web.server.ResponseStatusException
@@ -10,6 +13,33 @@ class CityService(private val repository: CityRepository) {
     fun catalog() = CityCatalog(repository.readBuildings().map { detail(it).summary() })
     internal fun details(): List<BuildingDetail> = repository.readBuildings(includeRoomNames = true).map(::detail)
     fun building(id: String): BuildingDetail? = repository.readBuildings(id).firstOrNull()?.let(::detail)
+
+    internal fun buildingReference(value: String): UnresolvedReference? {
+        val references = repository.buildingReferences()
+        return if (findBuilding(value, references) != null) null else unresolvedBuilding(value, references)
+    }
+
+    internal fun resolveBuildingReference(value: String, original: String = value): BuildingReference {
+        val references = repository.buildingReferences()
+        return findBuilding(value, references)
+            ?: throw UnresolvedReferencesException(listOf(unresolvedBuilding(original, references)))
+    }
+
+    internal fun resolveBuilding(value: String, original: String = value): BuildingDetail {
+        val canonical = resolveBuildingReference(value, original)
+        return building(canonical.id) ?: throw UnresolvedReferencesException(
+            listOf(unresolvedBuilding(original, repository.buildingReferences()))
+        )
+    }
+
+    private fun findBuilding(value: String, references: List<BuildingReference>): BuildingReference? =
+        references.firstOrNull { it.id.equals(value, ignoreCase = true) } ?: references.firstOrNull { reference ->
+            listOfNotNull(reference.name, reference.cityModelUri, reference.indoorUri)
+                .any { it.equals(value, ignoreCase = true) }
+        }
+
+    private fun unresolvedBuilding(value: String, references: List<BuildingReference>) =
+        UnresolvedReference("building", value, closestCanonicalValues(value, references.map { it.id }))
 
     fun resource(uri: String): CityResourceDetail {
         val parsed = runCatching { URI(uri) }.getOrNull()
@@ -38,7 +68,7 @@ class CityService(private val repository: CityRepository) {
                 }
             }
         }
-        val name = data.sourceName.replace('_', ' ').trim()
+        val name = displayName(data.sourceName)
         return BuildingDetail(data.id, name, data.cityModelUri, data.indoorUri,
             spaces.size, data.transitions.size, levels, preview, data.previewFaces, spaces, data.transitions)
     }

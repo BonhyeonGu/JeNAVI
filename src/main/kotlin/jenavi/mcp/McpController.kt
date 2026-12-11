@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import jakarta.servlet.http.HttpServletRequest
+import jenavi.v1.UnresolvedReferencesException
+import jenavi.v1.EmptyMatchException
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.HttpHeaders
@@ -97,11 +99,20 @@ class McpController(
     }
 
     private fun callTool(name: String, arguments: JsonNode, request: HttpServletRequest): Map<String, Any> = try {
-        val version = request.getHeader("MCP-Protocol-Version") ?: versions.last()
-        val value = tools.call(name, arguments)
-        val result = mutableMapOf<String, Any>("content" to listOf(text(mapper.writeValueAsString(value))))
-        if (version != versions.last()) result["structuredContent"] = value
-        result
+        toolResult(tools.call(name, arguments), request)
+    } catch (e: EmptyMatchException) {
+        val payload = mapper.valueToTree<com.fasterxml.jackson.databind.node.ObjectNode>(e.result)
+            .put("status", "empty").put("reason", e.reason)
+        val value = if (arguments.path("includeIris").asBoolean(false)) payload else McpAliases.compactResponse(payload)
+        toolResult(value, request)
+    } catch (e: UnresolvedReferencesException) {
+        val unresolved = e.unresolved.map { reference ->
+            val field = if (name == "submit_task" && reference.field == "capabilityId") "capability" else reference.field
+            reference.copy(field = field, value = arguments.get(field)?.takeIf { it.isValueNode }?.asText() ?: reference.value,
+                suggestions = reference.suggestions.map(McpAliases::compact))
+        }
+        val value = mapOf("status" to "unresolved", "unresolved" to unresolved)
+        toolResult(value, request)
     } catch (e: IllegalArgumentException) {
         toolError(e.message ?: "Invalid tool arguments")
     } catch (e: ResponseStatusException) {
@@ -114,6 +125,14 @@ class McpController(
         logger.error("MCP tool {} failed", name, e)
         if (name == "submit_task") toolError("Command outcome is unknown. Check Task history before resubmitting.")
         else toolError("The requested data is unavailable")
+    }
+
+    private fun toolResult(value: Any, request: HttpServletRequest): Map<String, Any> {
+        val result = mutableMapOf<String, Any>("content" to listOf(text(mapper.writeValueAsString(value))))
+        if ((request.getHeader("MCP-Protocol-Version") ?: versions.last()) != versions.last()) {
+            result["structuredContent"] = value
+        }
+        return result
     }
 
     private fun toolError(message: String) = mapOf("isError" to true, "content" to listOf(text(message)))

@@ -4,6 +4,9 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import jenavi.Ontology
 import jenavi.city.CityService
 import jenavi.sta.StaObservationRdf
+import jenavi.v1.EmptyMatchException
+import jenavi.v1.UnresolvedReference
+import jenavi.v1.UnresolvedReferencesException
 import org.apache.jena.query.ParameterizedSparqlString
 import org.apache.jena.query.QueryExecution
 import org.apache.jena.query.QueryCancelledException
@@ -50,16 +53,21 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
             SpatialGeometry.point(it, request.crs!!) ?: bad("Unsupported CRS or invalid coordinates")
         }
         val stem = request.building?.let {
-            val building = city.building(it) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "Building dataset not found")
-            building.cityModelUri?.substringBefore('#')?.plus("#") ?: bad("Building has no associated CityGML dataset")
+            city.resolveBuildingReference(it).cityModelUri?.substringBefore('#')?.plus("#")
         }
         return ontology.readTx { ontologyModel ->
             val model = ontologyModel.baseModel
+            if (request.originId != null && !model.containsResource(model.getResource(request.originId))) {
+                throw UnresolvedReferencesException(listOf(UnresolvedReference("originId", request.originId, emptyList())))
+            }
             val originShapes = request.originId?.let { shapes(model, it) }.orEmpty()
+            val unavailableOrigin = "Origin has no usable geometry for the requested dimensions"
             val originPoint = inputPoint ?: originShapes.takeIf { it.isNotEmpty() }?.let {
                 SpatialGeometry.center(GeometryFactory().buildGeometry(it.map(Shape::geometry)), dimensions)
-            } ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "Origin has no usable geometry for the requested dimensions")
-            val candidates = candidates(model, type, stem)
+            } ?: throw EmptyMatchException(ProximityResponse("no_results", type, request.building, dimensions,
+                ProximityOrigin(request.originId, emptyList(), originShapes.map(Shape::source).distinct().take(5)),
+                emptyList(), 0, 0, false, listOf(unavailableOrigin)), unavailableOrigin)
+            val candidates = if (request.building != null && stem == null) emptyList() else candidates(model, type, stem)
             var truncated = candidates.size > CANDIDATE_LIMIT
             var excluded = 0
             var examined = 0

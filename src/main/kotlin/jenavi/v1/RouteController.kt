@@ -51,8 +51,32 @@ class RouteController(private val cities: CityService) {
             to = body.to?.let(McpAliases::expand), blockedSpaces = body.blockedSpaces.map(McpAliases::expand),
             blockedTransitions = body.blockedTransitions.map(McpAliases::expand))
         validate(request)
-        val building = cities.building(request.building)
-            ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "Building not found")
+        val building = cities.resolveBuilding(request.building, body.building)
+        val localSpaces = routeSpaceIds(building)
+        val localTransitions = building.transitions.mapTo(mutableSetOf()) { it.uri }
+        val spaceInputs = buildList {
+            add(Triple("from", body.from, request.from))
+            request.to?.let { add(Triple("to", body.to!!, it)) }
+            request.blockedSpaces.forEachIndexed { index, id -> add(Triple("blockedSpaces[$index]", body.blockedSpaces[index], id)) }
+        }
+        val missingSpaces = spaceInputs.filter { it.third !in localSpaces }
+        val missingTransitions = request.blockedTransitions.withIndex().filter { it.value !in localTransitions }
+        if (missingSpaces.isNotEmpty() || missingTransitions.isNotEmpty()) {
+            val otherBuildings = cities.details().filter { it.id != building.id }
+            val otherSpaces = otherBuildings.flatMap(::routeSpaceIds).toSet()
+            val otherTransitions = otherBuildings.flatMap { it.transitions }.mapTo(mutableSetOf()) { it.uri }
+            val unresolved = missingSpaces.filter { it.third !in otherSpaces }.map { (field, value, _) ->
+                UnresolvedReference(field, value, closestCanonicalValues(McpAliases.expand(value), localSpaces + otherSpaces))
+            } + missingTransitions.filter { it.value !in otherTransitions }.map { (index, id) ->
+                UnresolvedReference("blockedTransitions[$index]", body.blockedTransitions[index],
+                    closestCanonicalValues(id, localTransitions + otherTransitions))
+            }
+            if (unresolved.isNotEmpty()) throw UnresolvedReferencesException(unresolved)
+            throw EmptyMatchException(RouteResponse("no_route", building.id, candidates = emptyList(),
+                missingEvidence = listOf("requested_references_outside_building"),
+                blockedSpaces = request.blockedSpaces, blockedTransitions = request.blockedTransitions),
+                "The requested route references are outside the selected building", HttpStatus.BAD_REQUEST)
+        }
         return planRoutes(building, request)
     }
 
@@ -66,6 +90,11 @@ class RouteController(private val cities: CityService) {
         requireRequest(request.blockedSpaces.size <= 200 && request.blockedTransitions.size <= 200, "At most 200 blocked spaces or transitions are allowed")
         requireRequest((request.blockedSpaces + request.blockedTransitions).all { it.isNotBlank() && it.length <= 2048 }, "Blocked IDs must be nonempty and at most 2048 characters")
     }
+}
+
+internal fun routeSpaceIds(building: BuildingDetail): Set<String> = buildSet {
+    building.spaces.forEach { addAll(listOfNotNull(it.uri, it.cityUri, it.stateUri)) }
+    building.transitions.forEach { add(it.source); add(it.target) }
 }
 
 private fun requireRequest(valid: Boolean, message: String) {

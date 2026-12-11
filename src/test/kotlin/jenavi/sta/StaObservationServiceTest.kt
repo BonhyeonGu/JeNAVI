@@ -3,10 +3,14 @@ package jenavi.sta
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.sun.net.httpserver.HttpServer
 import jenavi.Ontology
+import org.apache.jena.dboe.base.block.FileMode
+import org.apache.jena.dboe.base.file.Location
 import org.apache.jena.query.QueryExecution
 import org.apache.jena.query.QueryFactory
 import org.apache.jena.riot.Lang
 import org.apache.jena.riot.RDFParser
+import org.apache.jena.tdb2.params.StoreParams
+import org.apache.jena.tdb2.params.StoreParamsCodec
 import org.apache.jena.vocabulary.RDF
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -14,6 +18,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.io.TempDir
 import java.net.InetSocketAddress
+import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Clock
 import java.time.Instant
@@ -77,8 +82,9 @@ class StaObservationServiceTest {
         }
         server.start()
         val url = "http://127.0.0.1:${server.address.port}/v2.0"
+        val path = testArchive("archive")
         fun service() = StaObservationService(
-            ontology, ObjectMapper(), url, "", "", false, 1, temp.resolve("archive").toString(), startOnBoot = false
+            ontology, ObjectMapper(), url, "", "", false, 1, path, startOnBoot = false
         ).apply { clock = Clock.fixed(Instant.parse("2026-11-19T09:30:00Z"), ZoneOffset.UTC) }
         val poller = service()
         try {
@@ -218,7 +224,7 @@ class StaObservationServiceTest {
         }
         server.start()
         val rest = "http://127.0.0.1:${server.address.port}/v2.0"
-        val path = temp.resolve("history").toString()
+        val path = testArchive("history")
         // Observation 11 sits at the history start and must be older than the 24-hour memory window.
         fun service() = StaObservationService(ontology, ObjectMapper(), rest, "", "", false, 1, path)
             .apply { clock = Clock.fixed(Instant.parse("2026-11-19T16:00:00Z"), ZoneOffset.UTC) }
@@ -253,6 +259,13 @@ class StaObservationServiceTest {
         } finally {
             server.stop(0)
         }
+    }
+
+    private fun testArchive(name: String): String {
+        val path = Files.createDirectories(temp.resolve(name)).toString()
+        // Direct I/O lets JUnit remove the files after closing TDB2 on Windows.
+        StoreParamsCodec.write(Location.create(path), StoreParams.builder().fileMode(FileMode.direct).build())
+        return path
     }
 
     private fun await(check: () -> Boolean) {

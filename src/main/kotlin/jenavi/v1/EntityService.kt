@@ -17,6 +17,8 @@ class EntityService(
     private val ontology: Ontology,
     private val cities: CityService
 ) {
+    internal val referenceCities: CityService get() = cities
+
     fun search(
         q: String? = null, type: String? = null, id: String? = null,
         building: String? = null, floor: String? = null, space: String? = null,
@@ -28,6 +30,7 @@ class EntityService(
             bad("Search values must be nonblank and at most 2048 characters")
         }
 
+        val selectedBuildingId = building?.let { cities.resolveBuildingReference(it).id }
         val buildings = cities.details()
         val catalog = buildings.associateBy { it.id }
         val spaces = buildings.flatMap { data ->
@@ -102,10 +105,6 @@ class EntityService(
             }
         }
 
-        val buildingIds = catalog.values.filter { summary ->
-            building == null || listOfNotNull(summary.id, summary.name, summary.cityModelUri, summary.indoorUri)
-                .any { it.equals(building, ignoreCase = true) }
-        }.map { it.id }.toSet()
         val filtered = items.asSequence()
             .filter { type == null || type in it.kinds }
             .filter { id == null || it.id == id || id in it.aliases }
@@ -117,7 +116,7 @@ class EntityService(
                     val contexts = listOf(EntitySpace(item.id, item.name, item.building, item.floor)) +
                         item.installedSpaces + item.observedTargets
                     contexts.any { context ->
-                        (building == null || context.building?.id in buildingIds) &&
+                        (selectedBuildingId == null || context.building?.id == selectedBuildingId) &&
                             (floor == null || listOfNotNull(context.floor?.id, context.floor?.name).any { it.equals(floor, true) })
                     }
                 }

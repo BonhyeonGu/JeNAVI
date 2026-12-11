@@ -38,6 +38,7 @@ class ObservationService(
     )
     private data class Reading(val uri: String, val time: Instant, val result: JsonNode)
     private data class History(val rows: Map<String, List<Reading>>, val truncated: Boolean)
+    private data class ObservationInterval(val from: Instant?, val to: Instant?, val pageFrom: Instant?)
     private val sta = StaObservationRdf.NS
     private val citylink = "https://paper.9bon.org/ontologies/citylink/1.0#"
 
@@ -45,28 +46,12 @@ class ObservationService(
         validate(request)
         val now = clock.instant()
         val historical = request.mode in setOf("series", "assessment", "aggregate")
-        val historyStart = if (historical) observations.historyStart() else null
+        val (from, to, pageFrom) = interval(request, now, historical)
         val freshnessLimit = if (historical) request.maxAgeSeconds else request.lookbackSeconds ?: request.maxAgeSeconds
-        val from = when {
-            request.lookbackSeconds != null -> {
-                if (historyStart != null && request.lookbackSeconds > Duration.between(historyStart, now).seconds) {
-                    bad("lookbackSeconds extends before the configured history start.")
-                }
-                now.minusSeconds(request.lookbackSeconds)
-            }
-            historical -> parseTime(request.from, "from") ?: now.minusSeconds(1800)
-            else -> null
-        }
-        val to = if (historical || request.lookbackSeconds != null) parseTime(request.to, "to") ?: now else null
-        if (historical && (from!! < historyStart!! || to!! > now || from >= to)) {
-            bad("History requires historyStart <= from < to <= now.")
-        }
-        val pageFrom = if (historical) parseTime(request.pageFrom, "pageFrom") ?: from else null
-        if (pageFrom != null && (pageFrom < from!! || pageFrom > to!!)) bad("pageFrom must be within from and to.")
         val archived = historical && (request.pageFrom != null || from!! < now.minusSeconds(86400))
         val scopedSpaces = if (request.building != null || request.floor != null) {
             val buildings = request.building?.let { id ->
-                listOf(city.building(id) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "Building not found"))
+                listOf(city.resolveBuilding(id))
             } ?: city.details()
             buildings.flatMap { building ->
                 val floorIds = building.levels.filter {
@@ -138,6 +123,32 @@ class ObservationService(
             pageFrom = pageFrom?.toString(), pageTo = pageTo?.toString(), nextFrom = nextFrom)
     }
 
+    internal fun validateArguments(request: ObservationRequest) {
+        validate(request)
+        interval(request, clock.instant(), request.mode in setOf("series", "assessment", "aggregate"))
+    }
+
+    private fun interval(request: ObservationRequest, now: Instant, historical: Boolean): ObservationInterval {
+        val historyStart = if (historical) observations.historyStart() else null
+        val from = when {
+            request.lookbackSeconds != null -> {
+                if (historyStart != null && request.lookbackSeconds > Duration.between(historyStart, now).seconds) {
+                    bad("lookbackSeconds extends before the configured history start.")
+                }
+                now.minusSeconds(request.lookbackSeconds)
+            }
+            historical -> parseTime(request.from, "from") ?: now.minusSeconds(1800)
+            else -> null
+        }
+        val to = if (historical || request.lookbackSeconds != null) parseTime(request.to, "to") ?: now else null
+        if (historical && (from!! < historyStart!! || to!! > now || from >= to)) {
+            bad("History requires historyStart <= from < to <= now.")
+        }
+        val pageFrom = if (historical) parseTime(request.pageFrom, "pageFrom") ?: from else null
+        if (pageFrom != null && (pageFrom < from!! || pageFrom > to!!)) bad("pageFrom must be within from and to.")
+        return ObservationInterval(from, to, pageFrom)
+    }
+
     private fun validate(request: ObservationRequest) {
         if (request.aggregation != null && request.mode != "aggregate") bad("aggregation requires aggregate mode")
         if (request.mode !in setOf("latest", "ranking", "series", "assessment", "aggregate")) bad("mode must be latest, ranking, series, assessment or aggregate")
@@ -169,6 +180,12 @@ class ObservationService(
                 bad("threshold requires a comparison operator, finite value, unit and source")
             }
         }
+        request.aggregation?.groups?.forEach { group ->
+            if ((group.space == null) == group.things.isEmpty() || group.things.size > 100 ||
+                (group.things + listOfNotNull(group.space)).any { it.isBlank() || it.length > 2048 }) {
+                bad("Each aggregation group requires either space or things")
+            }
+        }
     }
 
     private fun aggregate(request: ObservationRequest, fields: List<Field>, from: Instant, to: Instant, now: Instant): ObservationResponse {
@@ -176,14 +193,21 @@ class ObservationService(
         if (request.metric == null || options.bucketSeconds !in 1..86400 || options.groups.size > 100) bad("Aggregation requires a metric, bucketSeconds in 1..86400 and at most 100 groups")
         val groups = options.groups.ifEmpty { listOf(ObservationGroup(things = fields.map { it.thing }.distinct())) }
         val selections = groups.map { group ->
-            if ((group.space == null) == group.things.isEmpty() || group.things.size > 100 ||
-                (group.things + listOfNotNull(group.space)).any { it.isBlank() || it.length > 2048 }) bad("Each aggregation group requires either space or things")
-            val selected = fields.filter { field ->
+            fields.filter { field ->
                 if (group.space != null) (field.installed + field.observed).any { it.id == group.space }
                 else field.thing in group.things
             }
-            if (selected.isEmpty() || group.things.any { thing -> selected.none { it.thing == thing } }) bad("Aggregation group has unresolved devices or no matching fields")
-            selected
+        }
+        if (groups.zip(selections).any { (group, selected) ->
+                selected.isEmpty() || group.things.any { thing -> selected.none { it.thing == thing } }
+            }) {
+            val results = groups.zip(selections).map { (group, selected) -> ObservationGroupResult(group, selected.size, null, null) }
+            val response = ObservationResponse("aggregate", now.toString(), from.toString(), to.toString(), request.maxAgeSeconds,
+                request.expectedIntervalSeconds, observations.collectionStatus().status, selections.flatten().distinct().size, 0,
+                false, 0, 0, 0, emptyList(), emptyList(), historyCoverage = "unverified",
+                aggregation = ObservationAggregation("no_common_buckets", options.bucketSeconds, 0, null, results,
+                    "No common buckets can be formed from the selected fields."))
+            throw EmptyMatchException(response, "Aggregation group has no matching fields", HttpStatus.BAD_REQUEST)
         }
         val selected = selections.flatten().distinct()
         val units = selected.map { normalizedUnit(it.unit) }.distinct()

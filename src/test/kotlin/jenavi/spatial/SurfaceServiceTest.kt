@@ -31,6 +31,18 @@ class SurfaceServiceTest {
     private fun building(model: Model, id: String = "urn:building") =
         model.createResource(id).addProperty(RDF.type, model.createResource(bldg + "Building"))
 
+    private fun cityModel(model: Model, dataset: String) =
+        model.createResource("https://example.org/${dataset}_pre#model").addProperty(RDF.type,
+            model.createResource(CityRepository.CITY_CORE + "CityModel")).also {
+            model.createResource("https://example.org/$dataset/indoor").addProperty(RDF.type,
+                model.createResource(CityRepository.IGML + "IndoorFeatures"))
+        }
+
+    private fun dataset(model: Model, dataset: String = "building") {
+        cityModel(model, dataset).addProperty(model.createProperty(CityRepository.CITY_CORE + "CityModel.cityObjectMember"),
+            building(model, "urn:$dataset"))
+    }
+
     private fun surface(model: Model, owner: String, id: String, wkt: String = simple) {
         model.createResource(owner).addProperty(model.createProperty(geo + "hasGeometry"), model.createResource(id))
         model.createResource(id).addProperty(RDF.type, model.createResource(gml + "MultiSurface"))
@@ -38,12 +50,12 @@ class SurfaceServiceTest {
     }
 
     @Test fun `surface continuation is ordered repeatable and ends without a cursor`() = fixture { model, service ->
-        building(model)
+        dataset(model)
         listOf("urn:surface-c", "urn:surface-a", "urn:surface-b").forEach { surface(model, "urn:building", it) }
-        val first = service.list(SurfaceRequest("urn:building", limit = 1))
+        val first = service.list(SurfaceRequest("building", limit = 1))
         assertEquals(listOf("urn:surface-a"), first.items.map { (it as SurfaceReference).id })
         assertNotNull(first.nextCursor)
-        val nextRequest = SurfaceRequest("urn:building", cursor = first.nextCursor, limit = 1)
+        val nextRequest = SurfaceRequest("building", cursor = first.nextCursor, limit = 1)
         val second = service.list(nextRequest)
         assertEquals(second, service.list(nextRequest))
         assertEquals(listOf("urn:surface-b"), second.items.map { (it as SurfaceReference).id })
@@ -53,15 +65,15 @@ class SurfaceServiceTest {
     }
 
     @Test fun `cursor rejects another building or a different geometry request`() = fixture { model, service ->
-        building(model)
-        building(model, "urn:other")
+        dataset(model)
+        dataset(model, "other")
         surface(model, "urn:building", "urn:surface-a")
         surface(model, "urn:building", "urn:surface-b")
-        val cursor = service.list(SurfaceRequest("urn:building", limit = 1)).nextCursor
+        val cursor = service.list(SurfaceRequest("building", limit = 1)).nextCursor
         assertNotNull(cursor)
         for (request in listOf(
-            SurfaceRequest("urn:other", cursor = cursor),
-            SurfaceRequest("urn:building", geometryId = "urn:surface-a", cursor = cursor)
+            SurfaceRequest("other", cursor = cursor),
+            SurfaceRequest("building", geometryId = "urn:surface-a", cursor = cursor)
         )) {
             assertEquals(HttpStatus.BAD_REQUEST,
                 assertThrows(ResponseStatusException::class.java) { service.list(request) }.statusCode)
@@ -69,8 +81,7 @@ class SurfaceServiceTest {
     }
 
     @Test fun `CityModel group roles include exterior part surfaces and exclude room geometry`() = fixture { model, service ->
-        val cityModel = model.createResource("urn:model").addProperty(RDF.type,
-            model.createResource(CityRepository.CITY_CORE + "CityModel"))
+        val cityModel = cityModel(model, "building")
         cityModel.addProperty(model.createProperty(CityRepository.CITY_CORE + "CityModel.cityObjectMember"), model.createResource("urn:group"))
         model.createResource("urn:group").addProperty(model.createProperty(CityBuildingParts.GROUP + "CityObjectGroup.groupMember"), model.createResource("urn:role"))
         model.createResource("urn:role").addProperty(model.createProperty(CityBuildingParts.GROUP + "Role.groupMember"), building(model))
@@ -82,21 +93,21 @@ class SurfaceServiceTest {
         val room = model.createResource("urn:room").addProperty(RDF.type, model.createResource(bldg + "Room"))
         part.addProperty(model.createProperty(bldg + "AbstractBuilding.interiorRoom"), room)
         surface(model, "urn:room", "urn:interior")
-        val page = service.list(SurfaceRequest("urn:model"))
+        val page = service.list(SurfaceRequest(cityModel.uri))
         assertEquals(listOf(SurfaceReference("urn:exterior", "urn:wall")), page.items)
         assertNull(page.nextCursor)
         assertEquals(HttpStatus.NOT_FOUND, assertThrows(ResponseStatusException::class.java) {
-            service.list(SurfaceRequest("urn:model", geometryId = "urn:interior"))
+            service.list(SurfaceRequest(cityModel.uri, geometryId = "urn:interior"))
         }.statusCode)
     }
 
     @Test fun `polygon pages preserve complete exterior and hole rings with elevation`() = fixture { model, service ->
-        building(model)
+        dataset(model)
         surface(model, "urn:building", "urn:surface", """MULTIPOLYGON Z (
             ((0 0 3, 10 0 3, 10 10 3, 0 10 3, 0 0 3),
              (2 2 3, 2 4 3, 4 4 3, 4 2 3, 2 2 3)),
             ((20 0 5, 24 0 5, 24 4 5, 20 0 5)))""".trimIndent())
-        val request = SurfaceRequest("urn:building", geometryId = "urn:surface", limit = 1)
+        val request = SurfaceRequest("building", geometryId = "urn:surface", limit = 1)
         val first = service.list(request)
         val polygon = first.items.single() as SurfacePolygon
         assertEquals(0, polygon.index)
@@ -139,9 +150,9 @@ class SurfaceServiceTest {
     }
 
     @Test fun `invalid cursor and excessive limit fail before returning a page`() = fixture { model, service ->
-        building(model)
-        for (request in listOf(SurfaceRequest("urn:building", cursor = "%%%"), SurfaceRequest("urn:building", limit = 21),
-                SurfaceRequest(), SurfaceRequest("urn:building", entityId = "urn:room"), SurfaceRequest(entityId = "room"))) {
+        dataset(model)
+        for (request in listOf(SurfaceRequest("building", cursor = "%%%"), SurfaceRequest("building", limit = 21),
+                SurfaceRequest(), SurfaceRequest("building", entityId = "urn:room"), SurfaceRequest(entityId = "room"))) {
             assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException::class.java) {
                 service.list(request)
             }.statusCode)

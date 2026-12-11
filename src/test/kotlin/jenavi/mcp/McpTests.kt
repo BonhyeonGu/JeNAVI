@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.sun.net.httpserver.HttpServer
 import jenavi.Ontology
+import jenavi.city.CityBuildingParts
+import jenavi.city.CityService
 import jenavi.spatial.ProximityOrigin
 import jenavi.spatial.ProximityRequest
 import jenavi.spatial.ProximityResponse
@@ -14,6 +16,7 @@ import jenavi.spatial.SurfaceRequest
 import jenavi.spatial.SurfaceService
 import jenavi.sta.StaObservationService
 import jenavi.sta.StaActuationRdf
+import jenavi.sta.StaObservationRdf
 import jenavi.sta.STA_TASK_BASE
 import jenavi.v1.EntityItem
 import jenavi.v1.EntityPage
@@ -60,6 +63,22 @@ class McpTests {
         sta, inspector, proximity, surfaces, enableSparql)
     private val tools = tools(enableSparql = true)
     private val controller = McpController(mapper, tools)
+
+    init {
+        val cities = Mockito.mock(CityService::class.java)
+        Mockito.`when`(entities.referenceCities).thenReturn(cities)
+        Txn.executeWrite(dataset) {
+            val model = dataset.getNamedModel("urn:jenavi:ontology")
+            listOf("urn:room", "https://github.com/BonhyeonGu/resources/example#room",
+                "https://github.com/BonhyeonGu/resources/example_pre#room-17").forEach { id ->
+                model.createResource(id).addProperty(RDF.type, model.createResource(CityBuildingParts.BLDG + "Room"))
+            }
+            model.createResource("urn:test:co2")
+                .addProperty(RDF.type, model.createResource(StaObservationRdf.NS + "ObservedProperty"))
+                .addProperty(model.createProperty(StaObservationRdf.NS + "name"), "co2")
+            dataset.defaultModel.add(model)
+        }
+    }
 
     @AfterEach
     fun closeDataset() = dataset.close()
@@ -410,7 +429,7 @@ class McpTests {
         val defaults = tools.call("get_observation_series", mapper.readTree("""{"space":"urn:room","metric":"co2"}""")) as JsonNode
         assertFalse(defaults.at("/reuseHint/arguments").has("from"))
         assertFalse(defaults.at("/reuseHint/arguments").has("to"))
-        Mockito.verifyNoInteractions(entities)
+        assertTrue(Mockito.mockingDetails(entities).invocations.none { it.method.name == "search" })
     }
 
     @Test
