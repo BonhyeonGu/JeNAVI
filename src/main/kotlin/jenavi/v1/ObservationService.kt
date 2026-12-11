@@ -16,11 +16,9 @@ import org.apache.jena.vocabulary.RDFS
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import org.springframework.web.server.ResponseStatusException
-import java.text.Normalizer
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 @Service
@@ -241,7 +239,7 @@ class ObservationService(
     }
 
     private fun definitions(model: Model, request: ObservationRequest, buildingSpaces: Set<String>?): List<Field> {
-        val requestedMetric = request.metric?.let(::metricKey)
+        val requestedMetric = request.metric?.let(::normalizeSearchText)
         val streams = model.listResourcesWithProperty(RDF.type, model.createResource(sta + "Datastream"))
         try {
             return streams.toList().flatMap { stream ->
@@ -265,16 +263,13 @@ class ObservationService(
                         ?: if (propertyUris.size == 1 && !record.isArray) propertyUris.single() else return@mapNotNull null
                     val metricName = literal(model.getResource(metric), sta + "name")
                     if (key.isBlank() || (requestedMetric != null && request.metric != metric &&
-                            requestedMetric != metricKey(key) && requestedMetric != metricName?.let(::metricKey))) return@mapNotNull null
+                            requestedMetric != normalizeSearchText(key) && requestedMetric != metricName?.let(::normalizeSearchText))) return@mapNotNull null
                     val unit = field.path("uom").let { it.path("symbol").asText(it.path("code").asText()) }.takeIf { it.isNotBlank() }
                     Field(stream.uri, thing.uri, literal(thing, sta + "name") ?: thing.uri, metric, key, unit, installed, measured, !record.isArray)
                 }
             }
         } finally { streams.close() }
     }
-
-    private fun metricKey(value: String): String =
-        Normalizer.normalize(value, Normalizer.Form.NFKC).trim().lowercase(Locale.ROOT)
 
     private fun history(streams: List<String>, from: Instant, to: Instant): History = observations.readCombinedDataset { dataset ->
         val variables = streams.indices.joinToString(" ") { "?stream$it" }

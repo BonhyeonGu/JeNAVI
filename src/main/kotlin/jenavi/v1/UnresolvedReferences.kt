@@ -36,7 +36,7 @@ internal fun closestCanonicalValues(value: String, candidates: Iterable<String>)
 
 private fun normalizeReference(value: String) = value.lowercase().filter(Char::isLetterOrDigit)
 
-private fun editDistance(left: String, right: String): Int {
+internal fun editDistance(left: String, right: String): Int {
     val previous = IntArray(right.length + 1) { it }
     for ((leftIndex, leftChar) in left.withIndex()) {
         var diagonal = previous[0]

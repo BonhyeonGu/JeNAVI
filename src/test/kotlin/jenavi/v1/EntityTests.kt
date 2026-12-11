@@ -18,6 +18,48 @@ class EntityTests {
     private val link = "https://paper.9bon.org/ontologies/citylink/1.0#"
 
     @Test
+    fun `search normalizes compatibility characters and ranks exact prefix and substring matches`() {
+        val model = ModelFactory.createOntologyModel(OntModelSpec.OWL_MEM)
+        try {
+            val names = listOf("A CO2", "CO2 report", "CO2", "CO2 alert", "B CO2")
+            names.forEachIndexed { index, name ->
+                model.createResource("urn:metric:$index")
+                    .addProperty(RDF.type, model.createResource(sta + "ObservedProperty"))
+                    .addProperty(model.createProperty(sta + "name"), name)
+            }
+            val ontology = Ontology(model)
+            val service = EntityService(ontology, CityService(CityRepository(ontology)))
+            val expected = listOf("CO2", "CO2 alert", "CO2 report", "A CO2", "B CO2")
+            for (query in listOf("CO₂", "co2", "ＣＯ\u2003₂")) {
+                val page = service.search(q = query, type = "metric")
+                assertEquals(expected, page.items.map { it.name })
+                assertNull(page.hints)
+            }
+            assertNull(service.search(q = "CO₂", type = "metric", offset = names.size).hints)
+        } finally { model.close() }
+    }
+
+    @Test
+    fun `empty search hints rank closest names independently of the result page`() {
+        val model = ModelFactory.createOntologyModel(OntModelSpec.OWL_MEM)
+        try {
+            val metrics = listOf("CO2", "CO2 concentration") + (1..14).map { "Temperature $it" }
+            metrics.forEachIndexed { index, name ->
+                model.createResource("urn:metric:$index")
+                    .addProperty(RDF.type, model.createResource(sta + "ObservedProperty"))
+                    .addProperty(model.createProperty(sta + "name"), name)
+            }
+            val ontology = Ontology(model)
+            val service = EntityService(ontology, CityService(CityRepository(ontology)))
+            val typed = requireNotNull(service.search(q = "ＣＯ₂ｘ", type = "metric", limit = 1).hints)
+            assertEquals(15, typed.available.size)
+            assertEquals("CO2", typed.available.first())
+            assertEquals(metrics.sorted(), typed.metrics)
+            assertEquals(5, service.search(q = "ＣＯ₂ｘ").hints?.available?.size)
+        } finally { model.close() }
+    }
+
+    @Test
     fun `space search returns canonical city identity with building context`() {
         val model = ModelFactory.createOntologyModel(OntModelSpec.OWL_MEM)
         try {

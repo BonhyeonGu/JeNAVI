@@ -10,7 +10,6 @@ import org.apache.jena.vocabulary.RDFS
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import org.springframework.web.server.ResponseStatusException
-import java.util.Locale
 
 @Service
 class EntityService(
@@ -24,7 +23,7 @@ class EntityService(
         building: String? = null, floor: String? = null, space: String? = null,
         limit: Int = 50, offset: Int = 0
     ): EntityPage {
-        if (type != null && type !in TYPES) bad("type must be building, space, device, sensor, actuator or metric")
+        if (type != null && type !in TYPES) bad("type must be building, space, device, sensor, actuator, metric, door or window")
         if (limit !in 1..100 || offset !in 0..100000) bad("limit must be 1..100 and offset 0..100000")
         if (listOf(q, id, building, floor, space).any { it != null && (it.isBlank() || it.length > 2048) }) {
             bad("Search values must be nonblank and at most 2048 characters")
@@ -59,6 +58,7 @@ class EntityService(
         }
         ontology.readTx { ontologyModel ->
             val model = ontologyModel.baseModel
+            items += openingEntities(model, spaces)
             val streams = typed(model, "Datastream").groupBy { resources(it, STA + "thing").firstOrNull()?.uri }
             val capabilities = typed(model, "TaskingCapability").groupBy { resources(it, STA + "thing").firstOrNull()?.uri }
             val devices = typed(model, "Thing").map { thing ->
@@ -105,24 +105,55 @@ class EntityService(
             }
         }
 
+        val query = q?.let(::normalizeSearchText)
         val filtered = items.asSequence()
             .filter { type == null || type in it.kinds }
             .filter { id == null || it.id == id || id in it.aliases }
-            .filter { item -> space == null || item.id == space || item.installedSpaces.any { it.id == space } }
-            .filter { item -> q == null || (listOf(item.name, item.id) + item.aliases).any { normalize(it).contains(normalize(q)) } }
+            .filter { item -> space == null || item.id == space || item.installedSpaces.any { it.id == space } ||
+                item.relatedSpaces.any { it.id == space || space in it.indoorIds } }
             .filter { item ->
                 if (building == null && floor == null) true
                 else {
                     val contexts = listOf(EntitySpace(item.id, item.name, item.building, item.floor)) +
-                        item.installedSpaces + item.observedTargets
+                        item.installedSpaces + item.observedTargets + item.relatedSpaces
                     contexts.any { context ->
                         (selectedBuildingId == null || context.building?.id == selectedBuildingId) &&
                             (floor == null || listOfNotNull(context.floor?.id, context.floor?.name).any { it.equals(floor, true) })
                     }
                 }
             }
-            .sortedWith(compareBy<EntityItem> { it.name }.thenBy { it.id }).toList()
-        return EntityPage(filtered.drop(offset).take(limit), filtered.size, limit, offset, offset.toLong() + limit < filtered.size)
+            .mapNotNull { item ->
+                val rank = if (query == null) 0 else matchRank(item, query) ?: return@mapNotNull null
+                item to rank
+            }
+            .sortedWith(compareBy<Pair<EntityItem, Int>> { it.second }.thenBy { it.first.name }.thenBy { it.first.id })
+            .map { it.first }.toList()
+        val hints = if (query != null && filtered.isEmpty()) emptyMatchHints(items, type, query) else null
+        return EntityPage(filtered.drop(offset).take(limit), filtered.size, limit, offset,
+            offset.toLong() + limit < filtered.size, hints)
+    }
+
+    private fun matchRank(item: EntityItem, query: String): Int? =
+        (listOf(item.name, item.id) + item.aliases).mapNotNull { value ->
+            val text = normalizeSearchText(value)
+            when {
+                text == query -> 0
+                text.startsWith(query) -> 1
+                query in text -> 2
+                else -> null
+            }
+        }.minOrNull()
+
+    private fun emptyMatchHints(items: List<EntityItem>, type: String?, query: String): EntitySearchHints {
+        fun names(kind: String) = items.asSequence().filter { kind in it.kinds }.map { it.name }.distinct()
+        fun closest(kind: String, limit: Int) = names(kind)
+            .map { name -> name to editDistance(query, normalizeSearchText(name)) }
+            .sortedWith(compareBy<Pair<String, Int>> { it.second }.thenBy { it.first })
+            .take(limit).map { it.first }.toList()
+
+        val available = if (type == null) TYPES.flatMap { closest(it, 5) }.distinct() else closest(type, 15)
+        return EntitySearchHints(available, names("metric").sorted().toList(),
+            "Room names are Korean; building, device and metric names are English.")
     }
 
     private fun resolveSpace(resource: Resource, spaces: Map<String, EntitySpace>): EntitySpace =
@@ -146,12 +177,11 @@ class EntityService(
         ?: literal(resource, RDFS.label.uri) ?: resource.uri
 
     private fun reference(resource: Resource) = EntityReference(resource.uri, label(resource))
-    private fun normalize(text: String) = text.lowercase(Locale.ROOT).replace(Regex("\\s+"), "")
     private fun bad(message: String): Nothing = throw ResponseStatusException(HttpStatus.BAD_REQUEST, message)
 
     private companion object {
         const val STA = "https://paper.9bon.org/ontologies/sensorthings/2.0#"
         const val CITYLINK = "https://paper.9bon.org/ontologies/citylink/1.0#"
-        val TYPES = setOf("building", "space", "device", "sensor", "actuator", "metric")
+        val TYPES = setOf("building", "space", "device", "sensor", "actuator", "metric", "door", "window")
     }
 }

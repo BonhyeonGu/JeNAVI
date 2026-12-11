@@ -74,12 +74,15 @@ class McpTools(
         "Age in seconds after which a field's latest value counts as stale")
 
     private val tools = listOf(
-        tool("find_entities", "Find buildings, rooms, sensors, actuators and metrics by name or ID. " +
+        tool("find_entities", "Find buildings, rooms, doors, windows, sensors, actuators and metrics by name or ID. " +
+            "Room names are Korean (모니터룸1). Building, device and metric names are English (SMARTCITYLAB_LIGHT1, CO2, Temperature). " +
+            "Translate search words into the matching language before searching. An empty text search suggests available names and metrics. " +
+            "Use type=door or type=window with a space ID to find openings linked to that room. " +
             "Returns short RDF identifiers such as citygml:…, sta:… and indoorgml:…, plus links to related entities. " +
             "Pass each identifier unchanged to Jenavi tools. Use a result's describe call for additional properties.",
             scope + mapOf(
-                "q" to string("Text matched against entity names, IDs and aliases"),
-                "type" to choice("building", "space", "device", "sensor", "actuator", "metric"),
+                "q" to string("Text matched against normalized names, IDs and aliases in exact, prefix and substring order"),
+                "type" to choice("building", "space", "device", "sensor", "actuator", "metric", "door", "window"),
                 "id" to string("Exact entity ID"),
                 "limit" to integer(1, 100, 50),
                 "offset" to integer(0, 100000, 0)

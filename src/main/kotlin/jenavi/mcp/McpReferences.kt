@@ -13,13 +13,12 @@ import jenavi.v1.ObservationService
 import jenavi.v1.UnresolvedReference
 import jenavi.v1.UnresolvedReferencesException
 import jenavi.v1.closestCanonicalValues
+import jenavi.v1.normalizeSearchText
 import jenavi.v1.routeSpaceIds
 import org.apache.jena.rdf.model.Model
 import org.apache.jena.rdf.model.RDFNode
 import org.apache.jena.vocabulary.RDF
 import java.net.URI
-import java.text.Normalizer
-import java.util.Locale
 
 /** Resolves references independently of the filters that may leave a result empty. */
 class McpReferences(
@@ -117,7 +116,7 @@ class McpReferences(
                     "thing", "things" -> if (isType(thingType)) null else things
                     "datastream" -> if (isType(streamType)) null else streams
                     "metric" -> if (isType(metricType)) null else metrics.keys.takeUnless { keys -> value in keys || metrics.values.any { names -> names.any {
-                        metricKey(it) == metricKey(value)
+                        normalizeSearchText(it) == normalizeSearchText(value)
                     } } }
                     "geometryId" -> if (isType(geometryType)) null else geometry
                     else -> if ((entitySearch && value in buildingIds) || all.containsResource(all.getResource(value))) null
@@ -228,8 +227,6 @@ class McpReferences(
     )
 
     private fun kind(field: String) = field.substringAfterLast('.').substringBefore('[')
-
-    private fun metricKey(value: String) = Normalizer.normalize(value, Normalizer.Form.NFKC).trim().lowercase(Locale.ROOT)
 
     private companion object {
         val observationModes = mapOf("get_latest_observations" to "latest", "rank_observations" to "ranking",

@@ -269,6 +269,42 @@ class McpUnresolvedReferencesTest {
         assertEquals("$cityModelId#window2", result.at("/unresolved/0/suggestions/0").asText())
     }
 
+    @Test
+    fun `empty text search suggests available names and metrics`() {
+        val light = McpAliases.expand("sta:Things(104)")
+        model.read(StringReader("""
+            @prefix sta: <${StaObservationRdf.NS}> .
+            <$light> a sta:Thing ; sta:name "SMARTCITYLAB_LIGHT1" .
+            <urn:test:light-control> a sta:TaskingCapability ; sta:thing <$light> .
+            <urn:test:co2> a sta:ObservedProperty ; sta:name "CO2" .
+        """.trimIndent()), null, "TURTLE")
+
+        val result = payload("find_entities", mapOf("type" to "actuator", "q" to "조명"))
+
+        assertEquals("empty", result.path("status").asText())
+        assertTrue(result.path("items").isEmpty)
+        assertEquals(listOf("SMARTCITYLAB_LIGHT1"), result.at("/hints/available").map { it.asText() })
+        assertEquals(setOf("CO2", "Temperature"), result.at("/hints/metrics").map { it.asText() }.toSet())
+        assertEquals("Room names are Korean; building, device and metric names are English.", result.at("/hints/note").asText())
+
+        for (query in listOf("CO₂", "co2")) {
+            val match = payload("find_entities", mapOf("type" to "metric", "q" to query))
+            assertEquals("urn:test:co2", match.at("/items/0/id").asText())
+            assertFalse(match.has("hints"))
+        }
+    }
+
+    @Test
+    fun `metric search and observation filters share text normalization`() {
+        val metric = "Ｔemp erature"
+
+        val discovered = payload("find_entities", mapOf("type" to "metric", "q" to metric))
+        val latest = payload("get_latest_observations", mapOf("metric" to metric))
+
+        assertEquals("urn:test:temperature", discovered.at("/items/0/id").asText())
+        assertEquals(20.0, latest.at("/items/0/value").asDouble())
+    }
+
     private fun payload(name: String, arguments: Map<String, Any>): JsonNode {
         val result = call(name, arguments)
         assertFalse(result.path("isError").asBoolean(), result.toString())

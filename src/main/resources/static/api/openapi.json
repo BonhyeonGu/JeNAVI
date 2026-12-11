@@ -37,8 +37,8 @@
         "tags": [
           "Discovery"
         ],
-        "summary": "Discover spaces, Things, metrics and capabilities",
-        "description": "Search before querying observations or routes. Sensor and actuator results are STA Things classified by attached datastreams/capabilities. Installation and observed target are distinct relationships. Pagination uses offset and limit; retain the exact returned IDs. Example IDs in this document are illustrative and must be checked against the current catalog.",
+        "summary": "Discover spaces, doors, windows, Things, metrics and capabilities",
+        "description": "Search before querying observations or routes. Sensor and actuator results are STA Things classified by attached datastreams or capabilities. Installed spaces and observed spaces are distinct relationships. Doors and windows show known room links in relatedSpaces. Use offset and limit for pagination and retain the exact returned IDs. Check example IDs against the current catalog.",
         "parameters": [
           {
             "name": "q",
@@ -48,7 +48,7 @@
               "minLength": 1,
               "maxLength": 2048
             },
-            "description": "Text search."
+            "description": "Match names, IDs and aliases using Unicode NFKC normalization, then lowercase and remove whitespace. Results rank exact matches first, then prefix and substring matches. Each group is sorted by name and ID."
           },
           {
             "name": "id",
@@ -91,7 +91,7 @@
               "maxLength": 2048,
               "description": "Use the exact REST identifier returned by discovery. RDF IRIs identify resources; they are not necessarily downloadable URLs. Compact MCP identifiers such as citygml:… are also accepted."
             },
-            "description": "Matches the entity itself or its installedSpaces ID. This entity-catalog filter does not include observed targets."
+            "description": "Matches the entity itself, a device's installed space, or a door or window's related space."
           },
           {
             "name": "type",
@@ -104,7 +104,9 @@
                 "device",
                 "sensor",
                 "actuator",
-                "metric"
+                "metric",
+                "door",
+                "window"
               ]
             }
           },
@@ -765,6 +767,13 @@
               "$ref": "#/components/schemas/EntitySpace"
             }
           },
+          "relatedSpaces": {
+            "type": "array",
+            "description": "Known rooms linked to this door or window.",
+            "items": {
+              "$ref": "#/components/schemas/EntitySpace"
+            }
+          },
           "streams": {
             "type": "array",
             "items": {
@@ -832,6 +841,27 @@
           },
           "truncated": {
             "type": "boolean"
+          },
+          "hints": {
+            "type": "object",
+            "description": "Included when the text query has no matches.",
+            "required": ["available", "metrics", "note"],
+            "properties": {
+              "available": {
+                "type": "array",
+                "description": "Names closest to the query by normalized edit distance. Up to 15 for a requested type or up to 5 per type when type is omitted.",
+                "items": { "type": "string" }
+              },
+              "metrics": {
+                "type": "array",
+                "description": "All available metric names.",
+                "items": { "type": "string" }
+              },
+              "note": {
+                "type": "string",
+                "example": "Room names are Korean; building, device and metric names are English."
+              }
+            }
           }
         },
         "required": [
