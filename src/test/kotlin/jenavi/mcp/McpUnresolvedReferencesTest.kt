@@ -409,6 +409,95 @@ class McpUnresolvedReferencesTest {
     }
 
     @Test
+    fun `spatial ID fields suggest canonical IDs for names without resolving them`() {
+        model.read(StringReader("""
+            @prefix sta: <${StaObservationRdf.NS}> .
+            @prefix link: <https://paper.9bon.org/ontologies/citylink/1.0#> .
+            @prefix bldg: <${CityBuildingParts.BLDG}> .
+            @prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+            <$city#window> a bldg:Window ; skos:altLabel "SSW2:SSW2:901643" .
+            ${(1..12).joinToString("\n") { number ->
+                val id = McpAliases.expand("sta:Things(${10000 + number})")
+                val locationId = McpAliases.expand("sta:Locations(${10000 + number})")
+                """
+                <$id> a sta:Thing ; sta:name "SMARTCITYLAB_LIGHT$number" ;
+                    sta:hasLocation <$locationId> ; link:locatedInCityObject <$city#room> .
+                <$locationId> a sta:Location ; sta:location '{"type":"Point","coordinates":[127,38,30]}' .
+                <urn:test:light-control:$number> a sta:TaskingCapability ; sta:thing <$id> .
+                """.trimIndent()
+            }}
+        """.trimIndent()), null, "TURTLE")
+
+        val lightName = "SMARTCITYLAB_LIGHT1"
+        val lightId = "sta:Things(10001)"
+        val calls = listOf(
+            Triple("describe_entity", "id", mapOf("id" to lightName)),
+            Triple("find_nearby", "originId", mapOf("originId" to lightName, "targetType" to "window")),
+            Triple("list_surfaces", "entityId", mapOf("entityId" to lightName)),
+        )
+        for ((tool, field, args) in calls) {
+            val result = payload(tool, args)
+            assertEquals("unresolved", result.path("status").asText(), tool)
+            val reference = result.path("unresolved").single()
+            assertEquals(field, reference.path("field").asText(), tool)
+            assertEquals(lightName, reference.path("value").asText(), tool)
+            assertEquals(lightId, reference.at("/suggestions/0").asText(), tool)
+            assertTrue(reference.path("suggestions").size() <= 3, tool)
+        }
+
+        val unknown = "$cityModelId#missing"
+        val labels = listOf(lightName, unknown, "모니터룸1")
+        val nearby = payload("find_nearby", mapOf(
+            "originIds" to listOf(lightId) + labels,
+            "targetIds" to listOf("SMARTCITYLAB_LIGHT2", unknown),
+        ))
+        assertEquals("unresolved", nearby.path("status").asText())
+        val nearbyReferences = nearby.path("unresolved").associateBy { it.path("field").asText() }
+        assertEquals(mapOf("originIds[1]" to lightName, "originIds[2]" to unknown, "originIds[3]" to "모니터룸1",
+            "targetIds[0]" to "SMARTCITYLAB_LIGHT2", "targetIds[1]" to unknown),
+            nearbyReferences.mapValues { it.value.path("value").asText() })
+        assertEquals(lightId, nearbyReferences.getValue("originIds[1]").at("/suggestions/0").asText())
+        assertEquals(room, nearbyReferences.getValue("originIds[3]").at("/suggestions/0").asText())
+        assertEquals("sta:Things(10002)", nearbyReferences.getValue("targetIds[0]").at("/suggestions/0").asText())
+
+        val measured = payload("list_surfaces", mapOf("mode" to "measure",
+            "entityIds" to listOf(room) + labels))
+        assertEquals("unresolved", measured.path("status").asText())
+        val measuredReferences = measured.path("unresolved").associateBy { it.path("field").asText() }
+        assertEquals(labels.mapIndexed { index, label -> "entityIds[${index + 1}]" to label }.toMap(),
+            measuredReferences.mapValues { it.value.path("value").asText() })
+        assertEquals(lightId, measuredReferences.getValue("entityIds[1]").at("/suggestions/0").asText())
+        assertEquals(room, measuredReferences.getValue("entityIds[3]").at("/suggestions/0").asText())
+
+        val window = payload("describe_entity", mapOf("id" to "SSW2"))
+        assertEquals("unresolved", window.path("status").asText())
+        assertEquals("$cityModelId#window", window.at("/unresolved/0/suggestions/0").asText())
+    }
+
+    @Test
+    fun `unknown IRIs suggest discoverable entities without model or vocabulary IDs`() {
+        val known = "$cityModelId#window"
+        model.read(StringReader("""
+            <$city#window> a <${CityBuildingParts.BLDG}Window> .
+            <$city#window-ontology> a <http://www.w3.org/2002/07/owl#Ontology> .
+            <$city#window-class> a <http://www.w3.org/2002/07/owl#Class> .
+        """.trimIndent()), null, "TURTLE")
+
+        for ((tool, args) in listOf(
+            "describe_entity" to mapOf("id" to "$cityModelId#missing"),
+            "find_nearby" to mapOf("originId" to "$cityModelId#missing", "targetType" to "window"),
+        )) {
+            val result = payload(tool, args)
+            assertEquals("unresolved", result.path("status").asText(), tool)
+            val suggestions = result.at("/unresolved/0/suggestions").map { it.asText() }
+            assertTrue(suggestions.isNotEmpty(), tool)
+            assertTrue(suggestions.size <= 3, tool)
+            assertTrue(suggestions.all { it in setOf(known, room, thing, "urn:test:temperature", "$cityModelId#building") },
+                "$tool returned $suggestions")
+        }
+    }
+
+    @Test
     fun `nearby rejects conflicting and out of bounds arrays`() {
         val valid = mapOf("originIds" to listOf(room), "targetIds" to listOf("$cityModelId#building"))
         val invalid = listOf(
@@ -483,7 +572,7 @@ class McpUnresolvedReferencesTest {
     @Test
     fun `invalid options remain tool errors with unresolved spatial references`() {
         val calls = listOf(
-            "describe_entity" to mapOf("id" to "urn:no-entity", "view" to "properties", "attributeName" to "Dimensions.Area"),
+            "describe_entity" to mapOf("id" to "urn:no-entity", "view" to "summary", "attributeName" to "Dimensions.Area"),
             "list_surfaces" to mapOf("entityId" to "urn:no-owner", "geometryId" to "urn:no-geometry", "cursor" to "invalid"),
             "find_nearby" to mapOf("building" to "no building", "targetType" to "room",
                 "coordinates" to listOf(200.0, 50.0), "crs" to "OGC:CRS84")
@@ -599,6 +688,19 @@ class McpUnresolvedReferencesTest {
         val full = payload("describe_entity", mapOf("id" to room, "includeIris" to true))
         assertEquals(McpAliases.expand("gen:metre"), full.at("/attributes/Dimensions.Height/unit").asText())
         assertEquals("$city#door", full.at("/attributes/Related.Distance").asText())
+
+        val attribute = mapOf("id" to room, "attributeName" to "Dimensions.Area")
+        val detailed = payload("describe_entity", attribute)
+        assertEquals(payload("describe_entity", attribute + ("view" to "details")), detailed)
+        assertEquals("Dimensions.Area", detailed.at("/genericAttributes/items/0/name/value").asText())
+        assertEquals("64.61", detailed.at("/genericAttributes/items/0/value/value").asText())
+        assertEquals(1, detailed.at("/genericAttributes/items").size())
+        assertFalse(detailed.has("outgoing"))
+        assertFalse(detailed.has("incoming"))
+
+        val properties = payload("describe_entity", attribute + ("view" to "properties"))
+        assertEquals(payload("describe_entity", mapOf("id" to room, "view" to "properties")), properties)
+        assertTrue(properties.has("predicates"))
     }
 
     @Test

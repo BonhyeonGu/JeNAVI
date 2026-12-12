@@ -251,17 +251,17 @@ class SurfaceService(private val ontology: Ontology, private val city: CityServi
         private const val ID_LIMIT = 2048
         private const val VERTEX_LIMIT = 1500
 
-        internal fun validateArguments(request: SurfaceRequest): Pair<String, String?> {
+        internal fun validateArguments(request: SurfaceRequest, validateEntityIris: Boolean = true): Pair<String, String?> {
             val (building, geometryId, cursor, limit, entityId) = request
             requireValid(request.mode in setOf("list", "measure"), "mode must be list or measure")
             requireValid(listOf(building, entityId, request.entityIds).count { it != null } == 1, "Supply exactly one of building, entityId or entityIds")
             requireValid(building == null || building.isNotBlank() && building.length <= ID_LIMIT,
                 "building must contain 1 to $ID_LIMIT characters")
-            requireValid(entityId == null || validIri(entityId), "entityId must be an absolute RDF IRI")
+            requireValid(!validateEntityIris || entityId == null || validIri(entityId), "entityId must be an absolute RDF IRI")
             requireValid(request.sortBy in setOf("area", "volume") && request.order in setOf("asc", "desc"), "Invalid measurement sortBy or order")
             if (request.mode == "measure") {
                 requireValid(geometryId == null && cursor == null, "geometryId and cursor apply only to list mode")
-                request.entityIds?.let { ids -> requireValid(ids.size in 1..50 && ids.all(::validIri), "entityIds must contain 1 to 50 absolute RDF IRIs") }
+                request.entityIds?.let { ids -> requireValid(ids.size in 1..50 && (!validateEntityIris || ids.all(::validIri)), "entityIds must contain 1 to 50 absolute RDF IRIs") }
                 return "" to null
             }
             requireValid(request.entityIds == null, "entityIds requires measure mode")

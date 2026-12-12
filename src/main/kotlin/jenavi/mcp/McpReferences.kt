@@ -28,7 +28,9 @@ class McpReferences(
     private val mapper: ObjectMapper,
     private val observations: ObservationService,
 ) {
-    private data class Reference(val field: String, val original: String, val expanded: String)
+    private data class Reference(val field: String, val original: String, val expanded: String) {
+        val isIri get() = runCatching { URI(expanded).isAbsolute }.getOrDefault(false)
+    }
 
     fun validate(name: String, original: ObjectNode, expanded: ObjectNode) {
         if (name in observationModes) validateObservation(name, expanded)
@@ -59,7 +61,8 @@ class McpReferences(
         }
         if (refs.isEmpty()) return
         refs.forEach { ref ->
-            require(ref.original.isNotBlank() && ref.original.length <= 2048) { "${ref.field} must contain 1 to 2048 characters" }
+            val entityId = kind(ref.field) in setOf("id", "originId", "originIds", "targetIds", "entityId", "entityIds")
+            require((entityId || ref.original.isNotBlank()) && ref.original.length <= 2048) { "${ref.field} must contain 1 to 2048 characters" }
         }
         val city = entities.referenceCities
         val buildings by lazy { city.details() }
@@ -76,6 +79,7 @@ class McpReferences(
         val transitions by lazy { buildings.flatMap { it.transitions }.map { it.uri }.distinct() }
         val floors by lazy { buildings.flatMap { it.levels }.distinctBy { it.id } }
         val graphRefs = mutableListOf<Reference>()
+        val unknownEntities = mutableListOf<Reference>()
         for (ref in refs) {
             when (kind(ref.field)) {
                 "building" -> city.buildingReference(ref.expanded)?.let { unresolved += it.copy(value = ref.original) }
@@ -132,8 +136,12 @@ class McpReferences(
                         normalizeSearchText(it) == normalizeSearchText(value)
                     } } }
                     "geometryId" -> if (isType(geometryType)) null else geometry
-                    else -> if ((entitySearch && value in buildingIds) || all.containsResource(all.getResource(value))) null
-                    else entityCandidates(live, value, kind(ref.field) in setOf("originId", "originIds", "targetIds"))
+                    else -> {
+                        val known = (entitySearch && value in buildingIds) ||
+                            (ref.isIri && all.containsResource(all.getResource(value)))
+                        if (!known) unknownEntities += ref
+                        null
+                    }
                 }
                 if (candidates != null) {
                     unresolved += when (kind(ref.field)) {
@@ -144,42 +152,46 @@ class McpReferences(
                 }
             }
         }
+        if (unknownEntities.isNotEmpty()) {
+            val names = entities.catalogItems(buildings).asSequence()
+                .filterNot { "building" in it.kinds }
+                .associate { McpAliases.compact(it.id) to (spaceReferences.names[it.id] ?: listOf(it.name)) }
+            for (ref in unknownEntities) {
+                val input = McpAliases.compact(ref.expanded)
+                val namespace = if (ref.isIri) input.substringBeforeLast('#', "").ifEmpty { input.substringBeforeLast('/', "") } else ""
+                val ids = if (namespace.isEmpty()) names.keys else
+                    names.keys.filter { it.startsWith(namespace) }.ifEmpty { names.keys }
+                unresolved += UnresolvedReference(ref.field, ref.original, closestCanonicalValues(input, ids, names))
+            }
+        }
         if (unresolved.isNotEmpty()) throw UnresolvedReferencesException(unresolved)
         canonicalizeSpaceArguments(name, expanded) { spaceReferences }
     }
 
     private fun validateSpatialArguments(name: String, args: ObjectNode) {
-        fun iri(field: String) {
-            args.get(field)?.asText()?.let { value ->
-                require(runCatching { URI(value).isAbsolute }.getOrDefault(false)) { "$field must be an absolute RDF IRI" }
-            }
-        }
         when (name) {
             "describe_entity" -> {
-                iri("id")
-                require(!args.has("attributeName") || args.path("view").asText("summary") == "details") {
+                require(!args.has("attributeName") || args.path("view").asText() != "summary") {
                     "Use the details view with attributeName to read its value"
                 }
                 args.get("attributeName")?.asText()?.let { value ->
                     require(value.isNotBlank() && value.length <= 256) { "attributeName must contain 1 to 256 characters" }
+                    if (!args.has("view")) args.put("view", "details")
                 }
             }
             "plan_route" -> {
                 require(args.has("to") xor args.has("destination")) { "Provide either to or destination" }
                 require(args.path("building").asText().length <= 256) { "building is required" }
             }
-            "list_surfaces" -> SurfaceService.validateArguments(mapper.treeToValue(args, SurfaceRequest::class.java))
+            "list_surfaces" -> SurfaceService.validateArguments(mapper.treeToValue(args, SurfaceRequest::class.java),
+                validateEntityIris = false)
             "find_nearby" -> {
-                iri("originId")
                 require(listOf("originId", "originIds", "coordinates").count { args.has(it) } == 1) {
                     "Supply exactly one of originId, originIds or coordinates"
                 }
                 require(args.has("targetType") xor args.has("targetIds")) { "Supply exactly one of targetType or targetIds" }
                 for (field in listOf("originIds", "targetIds")) args.get(field)?.let { ids ->
                     require(ids.size() in 1..50) { "$field must contain 1 to 50 entity IDs" }
-                    ids.forEach { id -> require(runCatching { URI(id.asText()).isAbsolute }.getOrDefault(false)) {
-                        "$field must contain absolute RDF IRIs"
-                    } }
                 }
                 require(args.has("crs") == args.has("coordinates")) { "crs is required and applies only to coordinate origins" }
                 args.get("coordinates")?.let { values ->
@@ -189,19 +201,6 @@ class McpReferences(
                     }
                 }
             }
-        }
-    }
-
-    private fun entityCandidates(model: Model, value: String, withGeometry: Boolean): List<String> {
-        val predicates = if (withGeometry) listOf("http://www.opengis.net/ont/geosparql#hasGeometry",
-            StaObservationRdf.NS + "hasLocation", "https://paper.9bon.org/ontologies/indoorgml/1.1#cellSpaceGeometry")
-        else listOf(RDF.type.uri, "http://www.opengis.net/ont/geosparql#hasGeometry")
-        val namespace = value.substringBeforeLast('#').substringBeforeLast('/')
-        return predicates.flatMap { predicate ->
-            val resources = model.listResourcesWithProperty(model.getProperty(predicate))
-            try { resources.toList().filter { it.isURIResource }.map { it.uri } } finally { resources.close() }
-        }.let { candidates ->
-            candidates.filter { it.startsWith(namespace) }.ifEmpty { candidates }
         }
     }
 

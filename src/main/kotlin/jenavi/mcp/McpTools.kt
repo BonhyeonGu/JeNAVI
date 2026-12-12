@@ -107,12 +107,12 @@ class McpTools(
             "Door and window summaries use the same display names as find_entities and find_nearby. " +
             "Use view=details for every relation, or view=properties for property names, datatypes and units only. " +
             "Details and properties have a limit per section; increase it when the needed section is truncated. " +
-            "Use attributeName with view=details for one known CityGML generic attribute. Check units in the returned data.",
+            "Supplying attributeName without a view selects details. Check units in the returned data.",
             mapOf("id" to string("Identifier from find_entities or a linked entity; IndoorGML room cell aliases inspect the canonical CityGML room"),
                 "view" to (choice("summary", "details", "properties") + ("default" to "summary")),
                 "limit" to integer(1, 100, 30).plus("description" to "Rows per section for details and properties; summary includes every generic attribute"),
                 "includeIris" to boolean("Return full RDF IRIs"),
-                "attributeName" to string("Exact discovered CityGML generic attribute name with view=details; returns matching genericAttributes and omits outgoing/incoming links")), listOf("id")
+                "attributeName" to string("Exact CityGML generic attribute name. Filters details, is ignored in properties and is incompatible with summary.")), listOf("id")
         ) { args ->
             when (args.path("view").asText("summary")) {
                 "summary" -> summaries.summarize(args.path("id").textValue(), args.path("includeIris").asBoolean(false))
