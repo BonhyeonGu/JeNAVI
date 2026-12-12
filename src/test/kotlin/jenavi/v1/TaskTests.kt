@@ -13,6 +13,10 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.springframework.http.HttpStatus
 import org.springframework.mock.web.MockHttpServletRequest
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
+import org.springframework.test.web.servlet.setup.MockMvcBuilders
 import org.springframework.web.server.ResponseStatusException
 import java.net.InetSocketAddress
 
@@ -66,6 +70,18 @@ class TaskTests {
             assertEquals("Capability no longer exists at Plane", missing.reason)
             assertEquals(5, count)
         } finally { server.stop(0) }
+    }
+
+    @Test
+    fun `disabled command API returns its reason to the UI`() {
+        val model = ModelFactory.createOntologyModel(OntModelSpec.OWL_MEM)
+        try {
+            val controller = TaskController(TaskService(Ontology(model), mapper))
+            MockMvcBuilders.standaloneSetup(controller).build()
+                .perform(post("/api/v1/tasks").contentType("application/json").content(mapper.writeValueAsBytes(command)))
+                .andExpect(status().isServiceUnavailable)
+                .andExpect(jsonPath("$.message").value("Command API is not configured"))
+        } finally { model.close() }
     }
 
     @Test

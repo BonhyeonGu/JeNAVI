@@ -1,3 +1,5 @@
+import type { Capability } from './commands'
+
 export type Level = { id: string; label: string; elevation: number | null; spaceCount: number; uri: string | null }
 export type Footprint = { polygon: number[][]; elevation: number }
 export type BuildingSummary = {
@@ -53,6 +55,7 @@ export type CitySensors = {
   points: CitySensorPoint[]
   devices: {
     uri: string; name: string; streams: CitySensorStream[]; capabilities: string[]
+    capabilityDetails: Capability[]
     lastTask?: CityTaskReading | null
     lastCompletedTask?: CityTaskReading | null
   }[]

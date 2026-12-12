@@ -51,8 +51,10 @@ data class StaSensorPoint(
 )
 data class StaDeviceReading(
     val uri: String, val name: String, val streams: List<StaStreamReading>, val capabilities: List<String>,
-    val lastTask: StaTaskReading? = null, val lastCompletedTask: StaTaskReading? = null
+    val lastTask: StaTaskReading? = null, val lastCompletedTask: StaTaskReading? = null,
+    val capabilityDetails: List<StaCapabilityDetail> = emptyList()
 )
+data class StaCapabilityDetail(val id: Long, val name: String, val parameters: JsonNode?)
 data class StaCollectionStatus(val enabled: Boolean, val status: String, val actuation: Map<String, String>? = null,
     val archiveIntervalSeconds: Long? = null, val memoryWindowSeconds: Long? = null)
 data class StaStreamReading(
@@ -625,6 +627,7 @@ class StaObservationService(
     fun roomReadings(room: String?): StaRoomReadings = ontology.readTx { model ->
         val placement = model.createProperty(installedIn)
         val thingProperty = model.createProperty(sta + "thing")
+        val parameterDefinitions = model.createProperty(sta + "taskingParameters")
         val capabilityClass = model.createResource(sta + "TaskingCapability")
         val capabilities = model.listResourcesWithProperty(RDF.type, capabilityClass).toList()
             .mapNotNull { capability ->
@@ -644,13 +647,22 @@ class StaObservationService(
                         StaStreamReading(definition.uri, definition.label(model), latest?.result, latest?.time, units(model, definition))
                     }.sortedBy { it.name }
                 val deviceCapabilities = capabilities[thing.uri].orEmpty()
+                val details = deviceCapabilities.mapNotNull { capability ->
+                    val id = capability.uri?.let(::taskingCapabilityId) ?: return@mapNotNull null
+                    val parameters = capability.getProperty(parameterDefinitions)
+                        ?.takeIf { it.`object`.isLiteral }?.string?.let { stored ->
+                            runCatching { mapper.readTree(stored) }.getOrNull()
+                                ?.takeUnless { it.isMissingNode } ?: mapper.nodeFactory.textNode(stored)
+                        }
+                    StaCapabilityDetail(id, capability.label(model), parameters)
+                }.sortedWith(compareBy<StaCapabilityDetail> { it.name }.thenBy { it.id })
                 val commands = deviceCapabilities.flatMap { capability ->
                     val tasks = model.listResourcesWithProperty(model.createProperty(sta + "taskingCapability"), capability)
                     try { tasks.toList().mapNotNull { readTaskResource(it, mapper, includeLog = false) } }
                     finally { tasks.close() }
                 }.sortedWith(compareByDescending<StaTaskReading> { it.creationTime?.let(Instant::parse) }.thenByDescending { it.id })
                 StaDeviceReading(thing.uri, thing.label(model), streams, deviceCapabilities.map { it.label(model) }.sorted(),
-                    commands.firstOrNull(), commands.firstOrNull { it.status == "completed" })
+                    commands.firstOrNull(), commands.firstOrNull { it.status == "completed" }, details)
             }.sortedBy { it.name }
         val points = rooms.flatMap { (roomUri, placements) ->
             placements.flatMap { placement ->

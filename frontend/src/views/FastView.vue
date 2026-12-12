@@ -15,6 +15,7 @@ const pathsHeading = ref<HTMLElement | null>(null)
 const sensorRooms = ref<Record<string, number>>({})
 const sensorPoints = ref<CitySensorPoint[]>([])
 const sensors = ref<CitySensors | null>(null), sensorsLoading = ref(false), sensorsError = ref('')
+const readingsRevision = ref(0)
 const devicesByRoom = ref<Record<string, { uri: string; name: string }[]>>({})
 const revealRevision = ref(0)
 const resourceDialog = ref<HTMLDialogElement>()
@@ -152,10 +153,10 @@ function clearPathPreview() {
   hoveredPath.value = null
   focusedPath.value = null
 }
-watch([detail, () => selectedSpace.value?.cityUri], ([building, room], _, onCleanup) => {
+watch([detail, () => selectedSpace.value?.cityUri, readingsRevision], ([building, room], [oldBuilding, oldRoom], onCleanup) => {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
-  sensors.value = null
+  if (building !== oldBuilding || room !== oldRoom) sensors.value = null
   sensorsError.value = ''
   sensorsLoading.value = !!building
   onCleanup(() => { controller.abort(); clearTimeout(timer) })
@@ -256,7 +257,7 @@ onUnmounted(() => { detailSequence++; listAbort?.abort(); detailAbort?.abort() }
             </div>
             <p v-if="previewPath" class="destination-preview">미리보기 · {{ previewPath.name }}<template v-if="previewPath.route.some(edge => !edge.coordinates?.length)"> · 일부 구간에 원본 경로 좌표가 없습니다.</template></p>
           </section>
-          <SensorReadings :sensors="selectedSpace?.cityUri ? sensors : null" :loading="sensorsLoading && !!selectedSpace?.cityUri" :error="sensorsError" :space-name="selectedSpace?.name" />
+          <SensorReadings :sensors="selectedSpace?.cityUri ? sensors : null" :loading="sensorsLoading && !!selectedSpace?.cityUri" :error="sensorsError" :space-name="selectedSpace?.name" @refresh="readingsRevision++" />
         </div>
         <footer class="workspace-note">층 이름과 소속은 CityGML의 CityObjectGroup 관계를 따릅니다.</footer>
       </template>

@@ -2,6 +2,7 @@ package jenavi.v1
 
 import com.fasterxml.jackson.databind.JsonNode
 import org.springframework.http.HttpStatus
+import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.*
 import org.springframework.web.server.ResponseStatusException
 import jakarta.servlet.http.HttpServletRequest
@@ -15,6 +16,11 @@ data class TaskSubmission(
 
 @RestController
 class TaskController(private val tasks: TaskService) {
+    // Return the task API's explicit reason without enabling exception messages application-wide.
+    @ExceptionHandler(ResponseStatusException::class)
+    fun taskError(error: ResponseStatusException) =
+        ResponseEntity.status(error.statusCode).body(mapOf("message" to error.reason))
+
     @GetMapping("/api/v1/tasks/{id}")
     fun task(@PathVariable id: Long) = tasks.task(id)
 

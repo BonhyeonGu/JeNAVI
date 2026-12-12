@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { CitySensors, CitySensorStream } from '../../api/city'
+import ActuatorCommand from './ActuatorCommand.vue'
+import { commandLabels as labels, commandValues as values } from '../../api/commands'
 
+const emit = defineEmits<{ refresh: [] }>()
 const props = defineProps<{ sensors: CitySensors | null; loading: boolean; error: string; spaceName?: string }>()
 type Change = { previous: string; mark: string; label: string }
 const changes = ref(new Map<string, Map<string, Change>>())
@@ -24,8 +27,6 @@ const taskStatuses: Record<string, string> = {
 }
 function commandText(parameters: Record<string, unknown> | null): string {
   if (!parameters || !Object.keys(parameters).length) return '명령 내용 없음'
-  const labels: Record<string, string> = { power: '전원', motor: '블라인드', level: '밝기', target_temp: '목표 온도', fan_speed: '풍량', ac_mode: '운전 모드' }
-  const values: Record<string, string> = { on: '켜기', off: '끄기', open: '열기', close: '닫기', stop: '정지', auto: '자동', low: '약', medium: '중', high: '강', cool: '냉방', dry: '제습', fan: '송풍', heat: '난방' }
   return Object.entries(parameters).map(([key, value]) => {
     const text = typeof value === 'string' && labels[key] ? (values[value] ?? value) : valueText(value)
     const unit = typeof value === 'number' ? (key === 'level' ? '%' : key === 'target_temp' ? '°C' : '') : ''
@@ -108,13 +109,18 @@ function observationTime(value: string): string {
     <section v-for="group in deviceGroups" :id="`sta-panel-${group.id}`" :key="group.id"
       class="device-group" role="tabpanel" :aria-labelledby="`sta-tab-${group.id}`"
       :hidden="activeTab !== group.id || !sensors?.devices.length">
-      <template v-if="activeTab === group.id && sensors?.devices.length">
+      <template v-if="(activeTab === group.id || group.id === 'actuator') && sensors?.devices.length">
       <p v-if="!group.devices.length" class="command-note">이 공간에 연결된 {{ group.label }}가 없습니다.</p>
       <p v-else-if="group.id === 'actuator'" class="command-note">FROST 명령 처리 상태 기준입니다.</p>
       <div class="device-grid">
         <article v-for="device in group.devices" :key="device.uri" class="device">
           <h3>{{ device.name }}</h3>
-          <details v-if="group.id === 'actuator'" class="capabilities"><summary>명령 기능 {{ device.capabilities.length }}개</summary>{{ device.capabilities.join(' · ') }}</details>
+          <details v-if="group.id === 'actuator'" class="capabilities">
+            <summary>명령 기능 {{ device.capabilities.length }}개</summary>
+            <ActuatorCommand v-for="capability in device.capabilityDetails" :key="capability.id"
+              :device="device.name" :capability="capability" @sent="emit('refresh')" />
+            <span v-if="!device.capabilityDetails?.length">{{ device.capabilities.join(' · ') }}</span>
+          </details>
           <div v-if="group.id === 'actuator'" class="task">
             <template v-if="device.lastTask">
               <div class="task-heading"><span>마지막 명령</span><strong :class="{ failed: device.lastTask.status === 'failed' }">{{ taskStatuses[device.lastTask.status] ?? device.lastTask.status }}</strong></div>

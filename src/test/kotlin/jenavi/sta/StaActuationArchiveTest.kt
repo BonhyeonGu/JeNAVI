@@ -79,6 +79,54 @@ class StaActuationArchiveTest {
     }
 
     @Test
+    fun `room sensor payload includes stored light capability definitions and command IDs`() {
+        val ontology = Ontology.createForStartup(false)
+        val mapper = ObjectMapper()
+        val sta = StaObservationRdf.NS
+        val room = "urn:room:capability-display"
+        val thing = "$STA_TASK_BASE/Things(8)"
+        val definitions = mapper.readTree("""
+            {"type":"DataRecord","label":"UNIQON_LIGHT_CONTROLLER_LIGHT2","fields":[
+              {"name":"power","type":"Category","label":"power","constraint":{"values":["on","off"]},
+               "description":"Turn the power on or off"},
+              {"name":"level","type":"Quantity","label":"level","uom":{"code":"%","symbol":"%"},
+               "description":"Level(Brightness), 0 to 100%"}
+            ]}
+        """.trimIndent())
+        val imported = StaActuationRdf.definitions(listOf(mapper.readTree("""
+            {"id":7,"name":"Power and brightness","taskingParameters":$definitions,
+             "Actuator":{"id":7},"Thing":{"id":8,"name":"SMARTCITYLAB_LIGHT2"}}
+        """.trimIndent())), STA_TASK_BASE)
+        try {
+            ontology.writeTx { model ->
+                model.add(imported)
+                model.getResource(thing).addProperty(
+                    model.createProperty("https://paper.9bon.org/ontologies/citylink/1.0#locatedInCityObject"),
+                    model.createResource(room))
+                model.createResource("$STA_TASK_BASE/TaskingCapabilities(9)")
+                    .addProperty(RDF.type, model.createResource(sta + "TaskingCapability"))
+                    .addProperty(model.createProperty(sta + "thing"), model.createResource(thing))
+                    .addProperty(model.createProperty(sta + "name"), "Without a definition")
+            }
+        } finally {
+            imported.close()
+        }
+        val collector = StaObservationService(ontology, mapper, STA_TASK_BASE, "", "", false, 15, "unused",
+            startOnBoot = false)
+        try {
+            val payload = mapper.writeValueAsString(StaRoomReadingsController(collector).sensors(room))
+            val device = mapper.readTree(payload).path("devices").single()
+            assertEquals(mapper.readTree("""["Power and brightness","Without a definition"]"""), device.path("capabilities"))
+            assertEquals(mapper.readTree("""
+                [{"id":7,"name":"Power and brightness","parameters":$definitions},
+                 {"id":9,"name":"Without a definition","parameters":null}]
+            """.trimIndent()), device.path("capabilityDetails"))
+        } finally {
+            collector.stop()
+        }
+    }
+
+    @Test
     fun `room readings keep last request separate from last completed settings`() {
         val ontology = Ontology.createForStartup(false)
         val mapper = ObjectMapper()
