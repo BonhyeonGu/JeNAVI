@@ -39,7 +39,7 @@ data class ProximityResponse(
     val origin: ProximityOrigin, val items: List<NearbyEntity>, val candidateCount: Int, val excludedCount: Int,
     val truncated: Boolean, val warnings: List<String>, val candidateLimit: Int = 1000,
     val crs: String = "EPSG:5186", val distanceUnit: String = "m",
-    val method: String = "minimum straight-line distance between nearest parts of origin and target geometries; room origins give 0 m for openings in their walls; ties use envelope-centre distance, then IDs; 3D requires point origins",
+    val method: String = "minimum straight-line distance between nearest parts of origin and target geometries; ties use envelope-centre distance, then IDs; 3D requires point origins",
     val rows: List<NearbyPair> = emptyList(), val skipped: List<SkippedGeometry> = emptyList(),
     val origins: List<ProximityOrigin> = emptyList(),
 )

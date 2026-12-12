@@ -269,7 +269,7 @@
         "operationId": "findNearby",
         "tags": ["Spatial"],
         "summary": "Find modeled entities by straight-line distance",
-        "description": "Search from originId, originIds or coordinates with a CRS. Use targetType or explicit targetIds, such as one door. Multiple origins return one nearest target per origin. A single origin returns up to limit targets. Distance measures the nearest parts of the two geometries in metres. A room origin gives 0 m for openings in its walls. Equal distances are ordered by centerDistance and then by ID. Entities without usable geometry are listed under skipped. Refer to warnings and truncation before using results as an exhaustive ranking.",
+        "description": "Search from originId, originIds or coordinates with a CRS. Use targetType or explicit targetIds, such as one door. Multiple origins return one nearest target per origin. A single origin returns up to limit targets. Distance measures the nearest parts of the two geometries in metres. Equal distances are ordered by centerDistance and then by ID. Entities without usable geometry are listed under skipped. Refer to warnings and truncation before using results as an exhaustive ranking.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1675,7 +1675,7 @@
           "dimensions": { "type": "integer", "enum": [2, 3] },
           "crs": { "const": "EPSG:5186" },
           "distanceUnit": { "const": "m" },
-          "method": { "type": "string", "description": "Minimum straight-line distance between the nearest parts of the origin and target geometries. Openings in a room origin's walls are 0 m away. Ties use centre distance and then ID." },
+          "method": { "type": "string", "description": "Minimum straight-line distance between the nearest parts of the origin and target geometries. Ties use centre distance and then ID." },
           "origin": {
             "type": "object",
             "properties": {

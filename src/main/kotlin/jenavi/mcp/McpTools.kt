@@ -178,14 +178,14 @@ class McpTools(
                     "things" to ids("Explicit Thing IDs selecting sensor fields") + ("maxItems" to 100)), emptyList()))),
             listOf("metric")),
         tool("find_nearby", "Find nearby windows, doors, rooms, sensors or buildings by straight-line distance in metres. " +
-            "Distance measures the nearest parts of the two geometries. A room origin gives 0 m for openings in its walls. " +
+            "Distance measures the nearest parts of the two geometries. " +
             "Ties are ordered by the distance between representative centres (centerDistance in metres), then by ID. " +
             "Supply exactly one of originId, originIds or coordinates with their CRS. " +
             "Compare many origins, for example every light against windows, in one call with originIds. Each origin returns its nearest target. " +
             "Supply exactly one of targetType or targetIds; use targetIds for a specific target such as one door. Entities without usable geometry are listed under skipped. Use building to narrow the search. " +
             "Results include distance, coordinate reference system, geometry provenance, and excluded or truncated results. Use plan_route for IndoorGML passage routes.",
             mapOf(
-                "originId" to string("Entity ID whose geometry is used for minimum distance. Openings in an origin room's walls are 0 m away. Room CityGML IDs and IndoorGML cell aliases resolve to the same room."),
+                "originId" to string("Entity ID whose geometry is used for minimum distance. Room CityGML IDs and IndoorGML cell aliases resolve to the same room."),
                 "originIds" to ids("One nearest target per origin, sorted by geometry distance, centre distance, origin ID, then target ID. Room cell aliases resolve to canonical CityGML IDs.") + mapOf("minItems" to 1, "maxItems" to 50),
                 "targetIds" to ids("Explicit target entity IDs, such as one door; room cell aliases resolve to canonical CityGML IDs") + mapOf("minItems" to 1, "maxItems" to 50),
                 "coordinates" to mapOf("type" to "array", "minItems" to 2, "maxItems" to 3,
