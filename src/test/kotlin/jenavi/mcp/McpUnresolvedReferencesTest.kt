@@ -392,7 +392,8 @@ class McpUnresolvedReferencesTest {
         val row = result.path("rows").single()
         assertEquals(building, row.at("/origin/id").asText())
         assertEquals(door, row.at("/target/id").asText())
-        assertEquals(5.0, row.path("distance").asDouble(), 1e-8)
+        assertEquals(kotlin.math.sqrt(0.5), row.path("distance").asDouble(), 1e-8)
+        assertEquals(5.0, row.path("centerDistance").asDouble(), 1e-8)
         assertEquals(room, result.at("/skipped/0/id").asText())
     }
 

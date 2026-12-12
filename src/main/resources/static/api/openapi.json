@@ -269,7 +269,7 @@
         "operationId": "findNearby",
         "tags": ["Spatial"],
         "summary": "Find modeled entities by straight-line distance",
-        "description": "Search from originId, originIds or coordinates with a CRS. Use targetType or explicit targetIds, such as one door. Multiple origins return one nearest target per origin; a single origin returns the nearest limit targets. Distances use entity geometry envelope midpoints and stored target geometry in metres. Entities without usable geometry are listed under skipped. Refer to warnings and truncation before using results as an exhaustive ranking.",
+        "description": "Search from originId, originIds or coordinates with a CRS. Use targetType or explicit targetIds, such as one door. Multiple origins return one nearest target per origin. A single origin returns up to limit targets. Distance measures the nearest parts of the two geometries in metres. A room origin gives 0 m for openings in its walls. Equal distances are ordered by centerDistance and then by ID. Entities without usable geometry are listed under skipped. Refer to warnings and truncation before using results as an exhaustive ranking.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1655,14 +1655,14 @@
           { "oneOf": [{ "required": ["targetType"] }, { "required": ["targetIds"] }] }
         ],
         "properties": {
-          "originId": { "type": "string", "description": "Entity identifier returned by REST discovery." },
+          "originId": { "type": "string", "description": "Entity identifier returned by REST discovery. Its geometry determines minimum distance to each target." },
           "originIds": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "string" }, "description": "Compare many origins in one call; one nearest target per usable origin." },
           "targetIds": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "string" }, "description": "Explicit targets, for example a specific door. Use instead of targetType." },
           "coordinates": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3 },
           "crs": { "enum": ["EPSG:5186", "OGC:CRS84"], "description": "EPSG:5186 is easting, northing in metres in Jenavi. OGC:CRS84 is longitude, latitude in degrees. Optional Z is in metres in the dataset's vertical datum." },
           "targetType": { "enum": ["window", "door", "room", "sensor", "building"] },
           "building": { "type": "string", "description": "Optional canonical building dataset ID, name, CityGML model ID or IndoorGML ID (case-insensitive)." },
-          "dimensions": { "type": "integer", "enum": [2, 3], "description": "Defaults to the coordinate count for a point and 2 for an entity." },
+          "dimensions": { "type": "integer", "enum": [2, 3], "description": "2 for exact horizontal geometry distance. 3 requires a point origin and stored heights. Defaults to the coordinate count for explicit coordinates and 2 for an entity." },
           "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum total rows; defaults to the number of originIds, or 5 for a single origin." }
         }
       },
@@ -1675,35 +1675,37 @@
           "dimensions": { "type": "integer", "enum": [2, 3] },
           "crs": { "const": "EPSG:5186" },
           "distanceUnit": { "const": "m" },
-          "method": { "type": "string" },
+          "method": { "type": "string", "description": "Minimum straight-line distance between the nearest parts of the origin and target geometries. Openings in a room origin's walls are 0 m away. Ties use centre distance and then ID." },
           "origin": {
             "type": "object",
             "properties": {
               "id": { "type": ["string", "null"] },
-              "coordinates": { "type": "array", "items": { "type": "number" }, "minItems": 0, "maxItems": 3 },
+              "coordinates": { "type": "array", "items": { "type": "number" }, "minItems": 0, "maxItems": 3, "description": "Origin point or representative geometry envelope centre." },
               "sourceIds": { "type": "array", "items": { "type": "string" } }
             }
           },
           "items": {
-            "type": "array",
+            "type": "array", "description": "Nearest targets for a single origin, sorted by distance, centre distance, then target ID.",
             "items": {
               "type": "object",
               "properties": {
                 "id": { "type": "string" },
                 "name": { "type": "string" },
-                "distanceMeters": { "type": "number", "minimum": 0 },
-                "representativeCoordinates": { "type": ["array", "null"], "items": { "type": "number" }, "minItems": 2, "maxItems": 3, "description": "Representative geometry envelope centre. Distance is measured to stored geometry." },
+                "distanceMeters": { "type": "number", "minimum": 0, "description": "Minimum straight-line distance between origin and target geometries in metres." },
+                "centerDistance": { "type": "number", "minimum": 0, "description": "Distance between representative geometry envelope centres in metres, used to break ties." },
+                "representativeCoordinates": { "type": ["array", "null"], "items": { "type": "number" }, "minItems": 2, "maxItems": 3, "description": "Representative geometry envelope centre used for centerDistance." },
                 "geometrySourceIds": { "type": "array", "items": { "type": "string" } }
               }
             }
           },
           "origins": { "type": "array", "items": { "$ref": "#/components/schemas/ProximityResponse/properties/origin" }, "description": "Multi-origin coordinates and geometry provenance; source IDs are capped at five per origin." },
           "rows": {
-            "type": "array", "description": "One nearest target per usable origin, sorted by distance, origin ID, then target ID.",
+            "type": "array", "description": "One nearest target per usable origin, sorted by distance, centre distance, origin ID, then target ID.",
             "items": { "type": "object", "properties": {
               "origin": { "type": "object", "properties": { "id": { "type": "string" }, "name": { "type": "string" } } },
               "target": { "type": "object", "properties": { "id": { "type": "string" }, "name": { "type": "string" } } },
-              "distance": { "type": "number", "minimum": 0, "description": "Straight-line distance in metres." }
+              "distance": { "type": "number", "minimum": 0, "description": "Minimum straight-line distance between origin and target geometries in metres." },
+              "centerDistance": { "type": "number", "minimum": 0, "description": "Distance between representative geometry envelope centres in metres, used to break ties." }
             } }
           },
           "skipped": { "type": "array", "items": { "type": "object", "properties": {

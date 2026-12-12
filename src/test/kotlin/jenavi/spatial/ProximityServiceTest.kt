@@ -54,6 +54,67 @@ class ProximityServiceTest {
         assertEquals(listOf("urn:wide-geometry"), result.items.first().geometrySourceIds)
     }
 
+    @Test fun `long door ranks the light near its end first and distances are symmetric`() = fixture { model, service ->
+        val door = "urn:longDoor"
+        val nearEnd = "urn:nearEnd"
+        val nearCenter = "urn:nearCenter"
+        geometry(model, door, "Door", "POLYGON ((0 0, 20 0, 20 2, 0 2, 0 0))")
+        geometry(model, nearEnd, "BuildingInstallation", "POINT (1 3)")
+        geometry(model, nearCenter, "BuildingInstallation", "POINT (10 4)")
+
+        val forward = service.nearby(ProximityRequest(originId = door, targetIds = listOf(nearCenter, nearEnd))).items
+        assertEquals(listOf(nearEnd, nearCenter), forward.map { it.id })
+        assertEquals(listOf(1.0, 2.0), forward.map { it.distanceMeters })
+        for (item in forward) {
+            val reverse = service.nearby(ProximityRequest(originId = item.id, targetIds = listOf(door))).items.single()
+            assertEquals(item.distanceMeters, reverse.distanceMeters)
+        }
+    }
+
+    @Test fun `windows in a room wall tie at zero and rank by center distance then ID`() = fixture { model, service ->
+        val room = "urn:room"
+        val far = "urn:aFarWindow"
+        val near = "urn:bNearWindow"
+        val equallyNear = "urn:cNearWindow"
+        geometry(model, room, "Room", "POLYGON ((0 0, 10 0, 10 6, 0 6, 0 0))")
+        geometry(model, far, "Window", "LINESTRING (0 0.5, 0 1.5)")
+        geometry(model, near, "Window", "LINESTRING (4 0, 6 0)")
+        geometry(model, equallyNear, "Window", "LINESTRING (4 6, 6 6)")
+
+        val items = service.nearby(ProximityRequest(originId = room, targetType = "window")).items
+        assertEquals(listOf(near, equallyNear, far), items.map { it.id })
+        assertEquals(listOf(0.0, 0.0, 0.0), items.map { it.distanceMeters })
+        assertEquals(3.0, items.first().centerDistance, 1e-8)
+        assertEquals(kotlin.math.sqrt(29.0), items.last().centerDistance, 1e-8)
+
+        val nearest = service.nearby(ProximityRequest(originIds = listOf(room), targetType = "window")).rows.single()
+        assertEquals(near, nearest.target.id)
+        assertEquals(0.0, nearest.distance)
+        assertEquals(3.0, nearest.centerDistance, 1e-8)
+
+        val rows = service.nearby(ProximityRequest(originIds = listOf(far, equallyNear, near), targetIds = listOf(room))).rows
+        assertEquals(listOf(near, equallyNear, far), rows.map { it.origin.id })
+        assertEquals(items.map { it.centerDistance }, rows.map { it.centerDistance })
+    }
+
+    @Test fun `3D rejects non-point origins and still measures from points`() = fixture { model, service ->
+        val door = "urn:door"
+        val light = "urn:light"
+        geometry(model, door, "Door", "POLYGON Z ((0 0 0, 20 0 0, 20 2 0, 0 2 0, 0 0 0))")
+        geometry(model, light, "BuildingInstallation", "POINT Z (1 1 3)")
+
+        val fromPoint = service.nearby(ProximityRequest(originId = light, targetIds = listOf(door), dimensions = 3))
+        assertEquals(3.0, fromPoint.items.single().distanceMeters, 1e-8)
+        for (request in listOf(
+            ProximityRequest(originId = door, targetIds = listOf(light), dimensions = 3),
+            ProximityRequest(originIds = listOf(light, door), targetIds = listOf(light), dimensions = 3),
+        )) {
+            val error = assertThrows(ResponseStatusException::class.java) { service.nearby(request) }
+            assertEquals(400, error.statusCode.value())
+            assertTrue(error.reason.orEmpty().contains("point", ignoreCase = true))
+        }
+    }
+
     @Test fun `ranks each of twelve lights by distance to its nearest window`() = fixture { model, service ->
         val lights = lights(model)
         geometry(model, "urn:windowB", "Window", "POINT (0 0)")

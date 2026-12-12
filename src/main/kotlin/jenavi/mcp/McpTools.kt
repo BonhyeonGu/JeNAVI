@@ -178,13 +178,15 @@ class McpTools(
                     "things" to ids("Explicit Thing IDs selecting sensor fields") + ("maxItems" to 100)), emptyList()))),
             listOf("metric")),
         tool("find_nearby", "Find nearby windows, doors, rooms, sensors or buildings by straight-line distance in metres. " +
-            "Supply exactly one of originId, originIds or coordinates with their CRS. An entity origin uses a representative geometry centre. " +
-            "Compare many origins, for example every light against windows, in one call with originIds: one nearest target per origin, sorted by distance then origin ID then target ID. " +
+            "Distance measures the nearest parts of the two geometries. A room origin gives 0 m for openings in its walls. " +
+            "Ties are ordered by the distance between representative centres (centerDistance in metres), then by ID. " +
+            "Supply exactly one of originId, originIds or coordinates with their CRS. " +
+            "Compare many origins, for example every light against windows, in one call with originIds. Each origin returns its nearest target. " +
             "Supply exactly one of targetType or targetIds; use targetIds for a specific target such as one door. Entities without usable geometry are listed under skipped. Use building to narrow the search. " +
             "Results include distance, coordinate reference system, geometry provenance, and excluded or truncated results. Use plan_route for IndoorGML passage routes.",
             mapOf(
-                "originId" to string("ID of an entity with usable geometry; room CityGML IDs and IndoorGML cell aliases resolve to the same room"),
-                "originIds" to ids("Compare these origins in one call; room cell aliases resolve to canonical CityGML IDs") + mapOf("minItems" to 1, "maxItems" to 50),
+                "originId" to string("Entity ID whose geometry is used for minimum distance. Openings in an origin room's walls are 0 m away. Room CityGML IDs and IndoorGML cell aliases resolve to the same room."),
+                "originIds" to ids("One nearest target per origin, sorted by geometry distance, centre distance, origin ID, then target ID. Room cell aliases resolve to canonical CityGML IDs.") + mapOf("minItems" to 1, "maxItems" to 50),
                 "targetIds" to ids("Explicit target entity IDs, such as one door; room cell aliases resolve to canonical CityGML IDs") + mapOf("minItems" to 1, "maxItems" to 50),
                 "coordinates" to mapOf("type" to "array", "minItems" to 2, "maxItems" to 3,
                     "items" to mapOf("type" to "number"), "description" to "Origin coordinates in the given CRS; order is x, y, optional z"),
@@ -194,7 +196,7 @@ class McpTools(
                     "Type of object to return. Door and window candidates share find_entities building scope; results require usable geometry and are limited."),
                 "building" to scope.getValue("building"),
                 "dimensions" to mapOf("type" to "integer", "minimum" to 2, "maximum" to 3,
-                    "description" to "2 for horizontal distance, 3 for spatial distance where heights are known. Defaults to the coordinate count or 2 for entity origins."),
+                    "description" to "2 for exact horizontal geometry distance. 3 requires a point origin and stored heights. Defaults to the coordinate count or 2 for entity origins."),
                 "limit" to (integer(1, 50) + ("description" to "Maximum total rows; defaults to the number of originIds, or 5 for one origin"))
             )
         ) { args -> proximity.nearby(decode(args, ProximityRequest::class.java)) },

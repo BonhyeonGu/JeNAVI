@@ -30,16 +30,16 @@ data class ProximityRequest(
     @param:JsonSetter(contentNulls = Nulls.FAIL) val targetIds: List<String>? = null,
 )
 data class ProximityOrigin(val id: String?, val coordinates: List<Double>, val sourceIds: List<String>)
-data class NearbyEntity(val id: String, val name: String, val distanceMeters: Double, val geometrySourceIds: List<String>, val representativeCoordinates: List<Double>?)
+data class NearbyEntity(val id: String, val name: String, val distanceMeters: Double, val geometrySourceIds: List<String>, val representativeCoordinates: List<Double>?, val centerDistance: Double = distanceMeters)
 data class NearbyReference(val id: String, val name: String)
-data class NearbyPair(val origin: NearbyReference, val target: NearbyReference, val distance: Double)
+data class NearbyPair(val origin: NearbyReference, val target: NearbyReference, val distance: Double, val centerDistance: Double = distance)
 data class SkippedGeometry(val field: String, val id: String, val reason: String)
 data class ProximityResponse(
     val status: String, val targetType: String?, val building: String?, val dimensions: Int,
     val origin: ProximityOrigin, val items: List<NearbyEntity>, val candidateCount: Int, val excludedCount: Int,
     val truncated: Boolean, val warnings: List<String>, val candidateLimit: Int = 1000,
     val crs: String = "EPSG:5186", val distanceUnit: String = "m",
-    val method: String = "origin coordinate or geometry envelope midpoint to nearest target geometry; straight-line distance",
+    val method: String = "minimum straight-line distance between nearest parts of origin and target geometries; room origins give 0 m for openings in their walls; ties use envelope-centre distance, then IDs; 3D requires point origins",
     val rows: List<NearbyPair> = emptyList(), val skipped: List<SkippedGeometry> = emptyList(),
     val origins: List<ProximityOrigin> = emptyList(),
 )
@@ -109,9 +109,11 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
             try {
                 for ((index, originId) in originIds.withIndex()) {
                     val originShapes = originId?.let(::load).orEmpty()
-                    val originPoint = inputPoint ?: originShapes.takeIf { it.isNotEmpty() }?.let {
-                        SpatialGeometry.center(GeometryFactory().buildGeometry(it.map(Shape::geometry)), dimensions)
-                    }
+                    val originGeometry = inputPoint?.let(SpatialGeometry::geometry)
+                        ?: originShapes.takeIf { it.isNotEmpty() }?.let { GeometryFactory().buildGeometry(it.map(Shape::geometry)) }
+                    check(dimensions != 3 || originGeometry == null || originGeometry.dimension == 0,
+                        "dimensions 3 requires a point origin; non-point origin geometry is supported only with dimensions 2")
+                    val originPoint = originGeometry?.let { SpatialGeometry.center(it, dimensions) }
                     origins += ProximityOrigin(originId, originPoint?.let { coordinateList(it, dimensions) }.orEmpty(),
                         originShapes.map(Shape::source).distinct().take(5))
                     if (originPoint == null) {
@@ -127,7 +129,15 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
                             catch (_: QueryCancelledException) { truncated = true; break }
                         examined++
                         val usable = geometries.mapNotNull { shape ->
-                            SpatialGeometry.distance(originPoint, shape.geometry, dimensions)?.let { shape to it }
+                            if (System.nanoTime() >= deadline) throw QueryCancelledException()
+                            val targetCenter = SpatialGeometry.center(shape.geometry, dimensions)
+                            val distance = if (targetCenter == null) null else if (dimensions == 2) {
+                                runCatching { originGeometry.distance(shape.geometry) }.getOrNull()
+                                    ?.takeIf { it.isFinite() && it >= 0 }
+                            } else originGeometry.coordinates.mapNotNull { point ->
+                                SpatialGeometry.distance(point, shape.geometry, dimensions)
+                            }.minOrNull()
+                            distance?.let { shape to it }
                         }
                         if (usable.isEmpty() || usable.size != geometries.size) {
                             excludedTargets += id
@@ -138,23 +148,24 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
                             continue
                         }
                         val nearest = usable.minBy { it.second }
+                        val targetCenter = SpatialGeometry.center(GeometryFactory().buildGeometry(usable.map { it.first.geometry }), dimensions)!!
+                        val centerDistance = SpatialGeometry.distance(originPoint, SpatialGeometry.geometry(targetCenter), dimensions)!!
                         collected += NearbyEntity(id, name(model, id), nearest.second, listOf(nearest.first.source),
-                            SpatialGeometry.center(GeometryFactory().buildGeometry(usable.map { it.first.geometry }), dimensions)
-                                ?.let { coordinateList(it, dimensions) })
+                            coordinateList(targetCenter, dimensions), centerDistance)
                     }
-                    val sorted = collected.sortedWith(compareBy<NearbyEntity> { it.distanceMeters }.thenBy { it.id })
+                    val sorted = collected.sortedWith(compareBy<NearbyEntity> { it.distanceMeters }.thenBy { it.centerDistance }.thenBy { it.id })
                     if (request.originIds == null) items = sorted.take(limit)
                     else sorted.firstOrNull()?.let { target ->
                         rows += NearbyPair(NearbyReference(originId!!, name(model, originId)),
-                            NearbyReference(target.id, target.name), target.distanceMeters)
+                            NearbyReference(target.id, target.name), target.distanceMeters, target.centerDistance)
                     }
                     if (System.nanoTime() >= deadline) { truncated = true; break }
                 }
             } catch (_: QueryCancelledException) { truncated = true }
-            val ranked = rows.sortedWith(compareBy<NearbyPair> { it.distance }.thenBy { it.origin.id }.thenBy { it.target.id }).take(limit)
+            val ranked = rows.sortedWith(compareBy<NearbyPair> { it.distance }.thenBy { it.centerDistance }.thenBy { it.origin.id }.thenBy { it.target.id }).take(limit)
             val excluded = excludedTargets.size
             val warnings = mutableListOf("Distances are geometric, not walkable routes. Stored geometry/location does not establish current device position.")
-            if (request.coordinates == null) warnings += "Entity origin uses its geometry envelope midpoint; this need not lie inside the entity. Target representativeCoordinates likewise denote envelope midpoints, not closest points. Origin provenance lists at most five geometry sources."
+            if (request.coordinates == null) warnings += "Representative coordinates are geometry envelope midpoints used only for centre-distance ties, not closest points. Origin provenance lists at most five geometry sources."
             if (stem != null) warnings += "Building scope is its associated CityGML dataset; sensors are scoped by CityLink installation links."
             if (dimensions == 3) warnings += "3D uses stored Z values without vertical datum conversion; missing Z is excluded."
             if (excluded > 0) warnings += "$excluded candidates lacked geometry compatible with the requested CRS/dimensions."
