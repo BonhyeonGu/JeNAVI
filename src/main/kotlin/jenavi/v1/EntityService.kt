@@ -41,6 +41,8 @@ class EntityService(
             .filter { item -> space == null || item.id == space || item.installedSpaces.any { it.id == space } ||
                 item.relatedSpaces.any { it.id == space || space in it.indoorIds } }
             .filter { item ->
+                if (selectedBuildingId != null && item.kinds.any { it == "door" || it == "window" } &&
+                    item.building?.id != selectedBuildingId) return@filter false
                 if (building == null && floor == null) true
                 else {
                     val contexts = listOf(EntitySpace(item.id, item.name, item.building, item.floor)) +
@@ -90,7 +92,7 @@ class EntityService(
         }
         ontology.readTx { ontologyModel ->
             val model = ontologyModel.baseModel
-            items += openingEntities(model, spaces)
+            items += openingEntities(model, spaces, buildings)
             val streams = typed(model, "Datastream").groupBy { resources(it, STA + "thing").firstOrNull()?.uri }
             val capabilities = typed(model, "TaskingCapability").groupBy { resources(it, STA + "thing").firstOrNull()?.uri }
             val devices = typed(model, "Thing").map { thing ->

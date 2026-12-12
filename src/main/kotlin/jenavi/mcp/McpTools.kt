@@ -79,10 +79,12 @@ class McpTools(
             "Room names are Korean (모니터룸1). Building, device and metric names are English (SMARTCITYLAB_LIGHT1, CO2, Temperature). " +
             "Translate search words into the matching language before searching. An empty text search suggests available names and metrics. " +
             "Use type=door or type=window with a space ID to find openings linked to that room. " +
+            "With a building, doors and windows include every opening in its CityGML model, including openings without room links, " +
+            "using the same candidates and names as find_nearby before geometry filtering and result limits. " +
             "Returns short RDF identifiers such as citygml:…, sta:… and indoorgml:…, plus links to related entities. " +
             "Pass each identifier unchanged to Jenavi tools. Use a result's describe call for additional properties.",
             scope + mapOf(
-                "q" to string("Text matched against normalized names, IDs and aliases in exact, prefix and substring order"),
+                "q" to string("Text matched against normalized names, IDs and aliases in exact, prefix and substring order; doors and windows also match their GML local names"),
                 "type" to choice("building", "space", "device", "sensor", "actuator", "metric", "door", "window"),
                 "id" to string("Exact entity ID"),
                 "limit" to integer(1, 100, 50),
@@ -101,6 +103,7 @@ class McpTools(
         },
         tool("describe_entity", "Inspect an RDF entity by MCP identifier or RDF IRI. The default view=summary returns compact names, attributes, " +
             "room device counts, doors, and authoritative device Location coordinates where stored. Installed space and observed space are reported separately. " +
+            "Door and window summaries use the same display names as find_entities and find_nearby. " +
             "Use view=details for every relation, or view=properties for property names, datatypes and units only. " +
             "Details and properties have a limit per section; increase it when the needed section is truncated. " +
             "Use attributeName with view=details for one known CityGML generic attribute. Check units in the returned data.",
@@ -187,7 +190,7 @@ class McpTools(
                 "crs" to choice("EPSG:5186", "OGC:CRS84").plus("description" to
                     "EPSG:5186 uses easting, northing in metres in Jenavi; OGC:CRS84 uses longitude, latitude in degrees. Z, when supplied, must use metres and the same vertical datum as the dataset."),
                 "targetType" to choice("window", "door", "room", "sensor", "building").plus("description" to
-                    "Type of object to return. This list applies to search results only."),
+                    "Type of object to return. Door and window candidates share find_entities building scope; results require usable geometry and are limited."),
                 "building" to scope.getValue("building"),
                 "dimensions" to mapOf("type" to "integer", "minimum" to 2, "maximum" to 3,
                     "description" to "2 for horizontal distance, 3 for spatial distance where heights are known. Defaults to the coordinate count or 2 for entity origins."),

@@ -5,6 +5,8 @@ import com.fasterxml.jackson.annotation.Nulls
 import com.fasterxml.jackson.databind.ObjectMapper
 import jenavi.Ontology
 import jenavi.city.CityService
+import jenavi.city.CityOpenings
+import jenavi.city.cityEntityName
 import jenavi.sta.StaObservationRdf
 import jenavi.v1.UnresolvedReference
 import jenavi.v1.UnresolvedReferencesException
@@ -75,7 +77,7 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
             SpatialGeometry.point(it, request.crs!!) ?: bad("Unsupported CRS or invalid coordinates")
         }
         val stem = request.building?.let {
-            city.resolveBuildingReference(it).cityModelUri?.substringBefore('#')?.plus("#")
+            CityOpenings.modelStem(city.resolveBuildingReference(it).cityModelUri)
         }
         return ontology.readTx { ontologyModel ->
             val model = ontologyModel.baseModel
@@ -167,6 +169,7 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
     }
 
     private fun candidates(model: Model, type: String, stem: String?): List<String> {
+        if (type == "door" || type == "window") return CityOpenings.ids(model, type, stem, CANDIDATE_LIMIT + 1)
         val body = if (type == "sensor") "?stream a sta:Datastream; sta:thing ?id . ?id a sta:Thing ."
         else "?id a ?targetClass ."
         val scope = if (stem == null) "" else if (type == "sensor")
@@ -202,13 +205,7 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
         return if (rows.size > 10000 || rows.any { it == null }) emptyList() else rows.filterNotNull()
     }
 
-    private fun name(model: Model, id: String): String {
-        val resource = model.getResource(id)
-        for (predicate in listOf(StaObservationRdf.NS + "name", "http://www.w3.org/2004/02/skos/core#altLabel", "http://www.w3.org/2000/01/rdf-schema#label")) {
-            resource.getProperty(model.createProperty(predicate))?.`object`?.takeIf { it.isLiteral }?.asLiteral()?.string?.let { return it }
-        }
-        return resource.localName ?: id
-    }
+    private fun name(model: Model, id: String): String = cityEntityName(model.getResource(id))
 
     private fun query(body: String) = ParameterizedSparqlString("""
         PREFIX bldg: <$BLDG>

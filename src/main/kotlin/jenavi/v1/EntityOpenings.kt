@@ -1,14 +1,14 @@
 package jenavi.v1
 
-import jenavi.city.CityBuildingParts
+import jenavi.city.BuildingDetail
+import jenavi.city.CityOpenings
 import jenavi.city.CityRepository
+import jenavi.city.cityEntityName
 import org.apache.jena.query.QueryExecution
 import org.apache.jena.rdf.model.Model
-import org.apache.jena.vocabulary.RDF
-import org.apache.jena.vocabulary.RDFS
 
 /** IndoorGML boundary references identify the CityGML openings adjoining room states. */
-internal fun openingEntities(model: Model, spaces: Map<String, EntitySpace>): List<EntityItem> {
+internal fun openingEntities(model: Model, spaces: Map<String, EntitySpace>, buildings: List<BuildingDetail>): List<EntityItem> {
     val roomLinks = mutableMapOf<String, MutableSet<String>>()
     val query = """
         PREFIX ig: <${CityRepository.IGML}>
@@ -31,16 +31,17 @@ internal fun openingEntities(model: Model, spaces: Map<String, EntitySpace>): Li
         }
     }
     val roomAliases = spaces.values.flatMap { room -> (listOf(room.id) + room.indoorIds).map { it to room } }.toMap()
-    return listOf("door" to "Door", "window" to "Window").flatMap { (kind, type) ->
-        val resources = model.listResourcesWithProperty(RDF.type, model.getResource(CityBuildingParts.BLDG + type))
-        val openings = try { resources.toList().filter { it.isURIResource } } finally { resources.close() }
-        openings.map { opening ->
-            val name = listOf("http://www.w3.org/2004/02/skos/core#prefLabel",
-                "http://www.w3.org/2004/02/skos/core#altLabel", RDFS.label.uri).firstNotNullOfOrNull { predicate ->
-                opening.getProperty(model.getProperty(predicate))?.`object`?.takeIf { it.isLiteral }?.asLiteral()?.string
-            } ?: opening.uri
+    return listOf("door", "window").flatMap { kind ->
+        CityOpenings.ids(model, kind).map { id ->
+            val opening = model.getResource(id)
             val rooms = roomLinks[opening.uri].orEmpty().mapNotNull(roomAliases::get).distinctBy { it.id }.sortedBy { it.id }
-            EntityItem(opening.uri, name, listOf(kind), relatedSpaces = rooms, sources = listOf(opening.uri))
+            val building = buildings.firstOrNull { CityOpenings.belongsTo(id, it.cityModelUri) }
+            val floor = rooms.filter { it.building?.id == building?.id }.mapNotNull { it.floor }.distinct().singleOrNull()
+            val preferredLabel = opening.getProperty(model.getProperty("http://www.w3.org/2004/02/skos/core#prefLabel"))
+                ?.`object`?.takeIf { it.isLiteral }?.asLiteral()?.string
+            EntityItem(id, cityEntityName(opening), listOf(kind),
+                building = building?.let { EntityReference(it.id, it.name) }, floor = floor,
+                relatedSpaces = rooms, sources = listOf(id), aliases = listOfNotNull(opening.localName, preferredLabel).distinct())
         }
     }
 }

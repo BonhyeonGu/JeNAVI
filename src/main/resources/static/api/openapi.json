@@ -38,7 +38,7 @@
           "Discovery"
         ],
         "summary": "Discover spaces, doors, windows, Things, metrics and capabilities",
-        "description": "Search before querying observations or routes. Sensor and actuator results are STA Things classified by attached datastreams or capabilities. Installed spaces and observed spaces are distinct relationships. Doors and windows show known room links in relatedSpaces. Use offset and limit for pagination and retain the exact returned IDs. Check example IDs against the current catalog.",
+        "description": "Search before querying observations or routes. Sensor and actuator results are STA Things classified by attached datastreams or capabilities. Installed spaces and observed spaces are distinct relationships. Doors and windows carry their building from the CityGML model IRI stem, including openings without IndoorGML room links, and show known room links in relatedSpaces. A unique known adjoining-room floor is returned when available. Opening names use STA name, skos:altLabel, rdfs:label, then the GML local name; the local name remains searchable as an alias. Building-scoped opening selection matches proximity candidates before geometry filtering and result limits. Use offset and limit for pagination and retain the exact returned IDs. Check example IDs against the current catalog.",
         "parameters": [
           {
             "name": "q",
