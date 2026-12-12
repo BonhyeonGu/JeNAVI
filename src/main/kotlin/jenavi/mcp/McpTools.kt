@@ -39,7 +39,7 @@ class McpTools(
     @Value("\${JENAVI_MCP_ENABLE_SPARQL:false}") enableSparql: Boolean = false
 ) {
     private companion object {
-        const val REFERENCE_STATUS = " Unknown IDs or names return status unresolved with suggestions; empty means valid inputs with no matching data."
+        const val REFERENCE_STATUS = " Unresolved references return status unresolved with up to three canonical suggestions, prioritizing matching room, device or building names; empty means valid inputs with no matching data. Room and device names are suggestion text, not identifiers."
     }
 
     private class Tool(
@@ -59,7 +59,7 @@ class McpTools(
     private val scope = mapOf(
         "building" to string("Canonical building dataset ID, name, CityGML model ID or IndoorGML ID (case-insensitive)"),
         "floor" to string("Floor ID from find_entities (floor.id)"),
-        "space" to string("Space ID from find_entities (items[].id)")
+        "space" to string("Room CityGML ID or any IndoorGML cell alias from find_entities; both resolve to the canonical CityGML room ID. Room names do not resolve as identifiers")
     )
     private val fieldFilters = scope + mapOf(
         "metric" to string("Metric name or ID from find_entities, for example CO₂"),
@@ -82,6 +82,7 @@ class McpTools(
             "With a building, doors and windows include every opening in its CityGML model, including openings without room links, " +
             "using the same candidates and names as find_nearby before geometry filtering and result limits. " +
             "Returns short RDF identifiers such as citygml:…, sta:… and indoorgml:…, plus links to related entities. " +
+            "Room CityGML IDs and their IndoorGML cell aliases are interchangeable in room-reference fields. Responses use the canonical CityGML room ID. " +
             "Pass each identifier unchanged to Jenavi tools. Use a result's describe call for additional properties.",
             scope + mapOf(
                 "q" to string("Text matched against normalized names, IDs and aliases in exact, prefix and substring order; doors and windows also match their GML local names"),
@@ -107,7 +108,7 @@ class McpTools(
             "Use view=details for every relation, or view=properties for property names, datatypes and units only. " +
             "Details and properties have a limit per section; increase it when the needed section is truncated. " +
             "Use attributeName with view=details for one known CityGML generic attribute. Check units in the returned data.",
-            mapOf("id" to string("Identifier from find_entities or a linked entity"),
+            mapOf("id" to string("Identifier from find_entities or a linked entity; IndoorGML room cell aliases inspect the canonical CityGML room"),
                 "view" to (choice("summary", "details", "properties") + ("default" to "summary")),
                 "limit" to integer(1, 100, 30).plus("description" to "Rows per section for details and properties; summary includes every generic attribute"),
                 "includeIris" to boolean("Return full RDF IRIs"),
@@ -173,7 +174,7 @@ class McpTools(
                 "metric" to fieldFilters.getValue("metric"),
                 "bucketSeconds" to integer(1, 86400, 60),
                 "groups" to mapOf("type" to "array", "maxItems" to 100, "items" to objectSchema(mapOf(
-                    "space" to string("Space ID selecting all matching sensor fields in that room"),
+                    "space" to scope.getValue("space"),
                     "things" to ids("Explicit Thing IDs selecting sensor fields") + ("maxItems" to 100)), emptyList()))),
             listOf("metric")),
         tool("find_nearby", "Find nearby windows, doors, rooms, sensors or buildings by straight-line distance in metres. " +
@@ -182,9 +183,9 @@ class McpTools(
             "Supply exactly one of targetType or targetIds; use targetIds for a specific target such as one door. Entities without usable geometry are listed under skipped. Use building to narrow the search. " +
             "Results include distance, coordinate reference system, geometry provenance, and excluded or truncated results. Use plan_route for IndoorGML passage routes.",
             mapOf(
-                "originId" to string("ID of an entity with usable geometry, from find_entities or describe_entity"),
-                "originIds" to ids("Compare these origins in one call") + mapOf("minItems" to 1, "maxItems" to 50),
-                "targetIds" to ids("Explicit target entity IDs, such as one door") + mapOf("minItems" to 1, "maxItems" to 50),
+                "originId" to string("ID of an entity with usable geometry; room CityGML IDs and IndoorGML cell aliases resolve to the same room"),
+                "originIds" to ids("Compare these origins in one call; room cell aliases resolve to canonical CityGML IDs") + mapOf("minItems" to 1, "maxItems" to 50),
+                "targetIds" to ids("Explicit target entity IDs, such as one door; room cell aliases resolve to canonical CityGML IDs") + mapOf("minItems" to 1, "maxItems" to 50),
                 "coordinates" to mapOf("type" to "array", "minItems" to 2, "maxItems" to 3,
                     "items" to mapOf("type" to "number"), "description" to "Origin coordinates in the given CRS; order is x, y, optional z"),
                 "crs" to choice("EPSG:5186", "OGC:CRS84").plus("description" to
@@ -220,10 +221,10 @@ class McpTools(
             "Provide either to or destination. Candidates do not verify live passage or evacuation safety.",
             mapOf(
                 "building" to scope.getValue("building"),
-                "from" to string("Starting space ID from find_entities"),
-                "to" to string("Target space ID from find_entities"),
+                "from" to scope.getValue("space"),
+                "to" to scope.getValue("space"),
                 "destination" to choice("outside"),
-                "blockedSpaces" to ids("Known blocked space IDs"),
+                "blockedSpaces" to ids("Known blocked room CityGML IDs or IndoorGML cell aliases"),
                 "blockedTransitions" to ids("Known blocked IndoorGML transition IDs"),
                 "limit" to integer(1, 3, 3)
             ), listOf("building", "from")

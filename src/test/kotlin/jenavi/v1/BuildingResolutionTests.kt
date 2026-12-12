@@ -49,4 +49,16 @@ class BuildingResolutionTests {
         assertEquals(listOf("lab-campus", "lab-camp", "lab-campud"),
             closestCanonicalValues("citygml:LAB_CAMPUS", candidates))
     }
+
+    @Test
+    fun `named suggestions rank exact names then partial names then closest IDs up to three`() {
+        val names = mapOf(
+            "lab-campuz" to listOf("Engineering"),
+            "lab-campus-very-long-identifier" to listOf("Warehouse"),
+            "zone-c" to listOf("North Lab Campus Annex"),
+            "other-dataset" to listOf("Ｌａｂ　Ｃａｍｐｕｓ"),
+        )
+        assertEquals(listOf("other-dataset", "zone-c", "lab-campuz"),
+            closestCanonicalValues("lab campus", names.keys, names))
+    }
 }

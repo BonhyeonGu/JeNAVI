@@ -46,6 +46,7 @@ class McpUnresolvedReferencesTest {
     private val cityModelId = "citygml:${datasetId}_pre"
     private val city = McpAliases.expand(cityModelId)
     private val room = "citygml:${datasetId}_pre#room"
+    private val roomAlias = "indoorgml:$datasetId/C_room_10_29.7"
     private val thing = "sta:Things(101)"
     private val light = "sta:Things(104)"
     private val location = "sta:Locations(104)"
@@ -156,6 +157,124 @@ class McpUnresolvedReferencesTest {
         assertTrue(series.path("reason").asText().isNotBlank())
         assertEquals(1, series.path("matchedFields").asInt())
         assertEquals(0, series.at("/items/0/sampleCount").asInt(-1))
+    }
+
+    @Test
+    fun `room aliases match the same observations and aggregation groups as the CityGML room`() {
+        addRoomAlias()
+        val archive = ModelFactory.createDefaultModel()
+        archive.read(StringReader("""
+            @prefix sta: <${StaObservationRdf.NS}> .
+            <urn:test:archived-observation> a sta:Observation ; sta:datastream <$stream> ; sta:result "20.0" ;
+                sta:phenomenonTime [ sta:inXSDDateTime "${now.minusSeconds(10)}"^^<http://www.w3.org/2001/XMLSchema#dateTime> ] .
+        """.trimIndent()), null, "TURTLE")
+        dataset.addNamedModel("urn:jenavi:archive", archive)
+        val interval = mapOf("metric" to "temperature", "lookbackSeconds" to 300)
+        val series = payload("get_observation_series", interval + ("space" to room))
+        for (alias in listOf(roomAlias, McpAliases.expand(roomAlias), "urn:test:cell")) {
+            assertEquals(series, payload("get_observation_series", interval + ("space" to alias)), alias)
+        }
+        assertEquals(1, series.path("matchedFields").asInt())
+        assertEquals(1, series.at("/items/0/sampleCount").asInt())
+        for (tool in listOf("get_latest_observations", "rank_observations")) {
+            val options = if (tool == "rank_observations") interval else mapOf("metric" to "temperature")
+            val result = payload(tool, options + ("space" to room))
+            assertEquals(thing, result.at("/items/0/thing").asText(), tool)
+            assertEquals(result, payload(tool, options + ("space" to roomAlias)), tool)
+        }
+        val groupOptions = interval + ("groupBy" to "space")
+        val ranking = payload("rank_observations", groupOptions + ("space" to room))
+        assertEquals(room, ranking.at("/groups/0/space/id").asText())
+        assertEquals(ranking, payload("rank_observations", groupOptions + ("space" to roomAlias)))
+
+        fun aggregate(space: String) = payload("aggregate_observations", interval + mapOf(
+            "space" to space, "groups" to listOf(mapOf("space" to space))))
+        val aggregation = aggregate(room)
+        assertEquals(1, aggregation.at("/aggregation/groups/0/fieldCount").asInt())
+        assertEquals(room, aggregation.at("/aggregation/groups/0/group/space").asText())
+        assertEquals(aggregation, aggregate(roomAlias))
+    }
+
+    @Test
+    fun `room alias selects the same installed actuators as the CityGML room`() {
+        addRoomAlias()
+        addLight()
+        val readings = StaObservationService(ontology, mapper, "", "", "", false, 1, "", startOnBoot = false)
+        try {
+            Mockito.doAnswer { invocation -> readings.roomReadings(invocation.getArgument<String>(0)) }
+                .`when`(sta).roomReadings(Mockito.anyString())
+            val result = payload("list_room_actuators", mapOf("space" to room))
+            assertEquals(room, result.path("space").asText())
+            assertEquals(light, result.at("/actuators/0/id").asText())
+            assertEquals(result, payload("list_room_actuators", mapOf("space" to roomAlias)))
+        } finally {
+            readings.stop()
+        }
+    }
+
+    @Test
+    fun `room identifiers are interchangeable in search inspection routing and proximity`() {
+        addRoomAlias()
+        model.read(StringReader("""
+            @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+            <$city#room> geo:hasGeometry <urn:test:room-geometry> .
+            <urn:test:room-geometry> geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/5186> POINT (200001 500001)" .
+        """.trimIndent()), null, "TURTLE")
+        fun find(space: String) = payload("find_entities", mapOf("type" to "sensor", "space" to space))
+        assertEquals(thing, find(roomAlias).at("/items/0/id").asText())
+        assertEquals(find(room), find(roomAlias))
+        for (view in listOf("summary", "details", "properties")) {
+            fun describe(id: String) = payload("describe_entity", mapOf("id" to id, "view" to view))
+            assertEquals(room, describe(roomAlias).path("id").asText(), view)
+            assertEquals(describe(room), describe(roomAlias), view)
+        }
+        fun route(id: String) = payload("plan_route", mapOf("building" to datasetId, "from" to id, "to" to id))
+        assertEquals(0, route(roomAlias).at("/candidates/0/transitionCount").asInt(-1))
+        assertEquals(route(room), route(roomAlias))
+
+        val building = "$cityModelId#building"
+        fun nearby(id: String) = payload("find_nearby", mapOf("originId" to id, "targetIds" to listOf(building)))
+        assertEquals(room, nearby(roomAlias).at("/origin/id").asText())
+        assertEquals(building, nearby(roomAlias).at("/items/0/id").asText())
+        assertEquals(nearby(room), nearby(roomAlias))
+        val pair = payload("find_nearby", mapOf("originIds" to listOf(building), "targetIds" to listOf(roomAlias),
+            "building" to datasetId))
+        assertEquals(room, pair.at("/rows/0/target/id").asText())
+    }
+
+    @Test
+    fun `unresolved room and thing names suggest canonical IDs`() {
+        addRoomAlias()
+        addLight()
+        model.read(StringReader("""
+            @prefix ig: <${CityRepository.IGML}> .
+            @prefix bldg: <${CityBuildingParts.BLDG}> .
+            <urn:test:primal> ig:cellSpaceMember <urn:test:other-monitor-cell> .
+            <urn:test:other-monitor-cell> a ig:CellSpace ; ig:name "모니터룸10" ;
+                ig:externalReference <urn:test:other-monitor-reference> .
+            <urn:test:other-monitor-reference> ig:uri <$city#a> .
+            <$city#a> a bldg:Room .
+            <$city#b> a bldg:Room .
+            <$city#c> a bldg:Room .
+        """.trimIndent()), null, "TURTLE")
+        for ((field, name, expected) in listOf(
+            Triple("space", "모니터룸1", listOf(room, "$cityModelId#a")),
+            Triple("space", "모니터 룸1", listOf(room, "$cityModelId#a")),
+            Triple("thing", "ＳＭＡＲＴＣＩＴＹＬＡＢ_ｌｉｇｈｔ１", listOf(light)),
+            Triple("building", "Smart City", listOf(datasetId)),
+        )) {
+            val result = payload("get_latest_observations", mapOf(field to name))
+            val unresolved = result.path("unresolved").single()
+            assertEquals("unresolved", result.path("status").asText(), field)
+            assertEquals(field, unresolved.path("field").asText())
+            assertEquals(name, unresolved.path("value").asText())
+            val suggestions = unresolved.path("suggestions").map { it.asText() }
+            assertEquals(expected, suggestions.take(expected.size), name)
+            if (field == "space") {
+                assertEquals(3, suggestions.size, name)
+                assertTrue(suggestions.all { it.startsWith("$cityModelId#") }, name)
+            } else assertTrue(suggestions.size <= 3, name)
+        }
     }
 
     @Test
@@ -535,6 +654,16 @@ class McpUnresolvedReferencesTest {
             .content(mapper.writeValueAsBytes(mapOf("query" to query))))
             .andExpect(status().isOk).andReturn().response
         assertEquals(legacyProperties, mapper.readTree(response.contentAsString).at("/data/rows/0/0").asText())
+    }
+
+    private fun addRoomAlias() {
+        val cell = McpAliases.expand(roomAlias)
+        model.read(StringReader("""
+            @prefix ig: <${CityRepository.IGML}> .
+            <urn:test:primal> ig:cellSpaceMember <$cell> .
+            <$cell> a ig:CellSpace ; ig:name "모니터룸1" ; ig:externalReference <urn:test:alias-reference> .
+            <urn:test:alias-reference> ig:uri <$city#room> .
+        """.trimIndent()), null, "TURTLE")
     }
 
     private fun addLight() {

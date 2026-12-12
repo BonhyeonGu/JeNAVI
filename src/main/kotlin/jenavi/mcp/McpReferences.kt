@@ -10,6 +10,7 @@ import jenavi.sta.StaObservationService
 import jenavi.v1.EntityService
 import jenavi.v1.ObservationRequest
 import jenavi.v1.ObservationService
+import jenavi.v1.SpaceReferences
 import jenavi.v1.UnresolvedReference
 import jenavi.v1.UnresolvedReferencesException
 import jenavi.v1.closestCanonicalValues
@@ -62,6 +63,7 @@ class McpReferences(
         }
         val city = entities.referenceCities
         val buildings by lazy { city.details() }
+        val spaceReferences by lazy { SpaceReferences(buildings) }
         val catalogSpaces by lazy { buildings.flatMap { it.spaces }.flatMap { listOfNotNull(it.cityUri, it.uri) }.distinct() }
         val unresolved = mutableListOf<UnresolvedReference>()
         val localRouteBuilding by lazy {
@@ -81,7 +83,7 @@ class McpReferences(
                     unresolved += unresolved(ref, floors.map { it.id })
                 }
                 "from", "to", "blockedSpaces" -> if (ref.expanded !in localRouteSpaces && ref.expanded !in routeSpaces) {
-                    unresolved += unresolved(ref, routeSpaces)
+                    unresolved += unresolved(ref, routeSpaces.map(spaceReferences::canonicalId), spaceReferences.names)
                 }
                 "blockedTransitions" -> if (ref.expanded !in localTransitions && ref.expanded !in transitions) {
                     unresolved += unresolved(ref, transitions)
@@ -99,6 +101,17 @@ class McpReferences(
             val streamType = StaObservationRdf.NS + "Datastream"
             val metricType = StaObservationRdf.NS + "ObservedProperty"
             val things by lazy { typed(live, thingType) }
+            val thingNames by lazy {
+                val nameProperty = live.getProperty(StaObservationRdf.NS + "name")
+                things.associateWith { id ->
+                    val statements = live.getResource(id).listProperties(nameProperty)
+                    try {
+                        statements.toList().mapNotNull { it.`object`.takeIf(RDFNode::isLiteral)?.asLiteral()?.string }
+                    } finally {
+                        statements.close()
+                    }
+                }
+            }
             val streams by lazy { typed(live, streamType) }
             val metrics by lazy { metricNames(live, streams) }
             val spaces by lazy {
@@ -122,10 +135,17 @@ class McpReferences(
                     else -> if ((entitySearch && value in buildingIds) || all.containsResource(all.getResource(value))) null
                     else entityCandidates(live, value, kind(ref.field) in setOf("originId", "originIds", "targetIds"))
                 }
-                if (candidates != null) unresolved += unresolved(ref, candidates)
+                if (candidates != null) {
+                    unresolved += when (kind(ref.field)) {
+                        "space" -> unresolved(ref, candidates.map(spaceReferences::canonicalId), spaceReferences.names)
+                        "thing", "things" -> unresolved(ref, candidates, thingNames)
+                        else -> unresolved(ref, candidates)
+                    }
+                }
             }
         }
         if (unresolved.isNotEmpty()) throw UnresolvedReferencesException(unresolved)
+        canonicalizeSpaceArguments(name, expanded) { spaceReferences }
     }
 
     private fun validateSpatialArguments(name: String, args: ObjectNode) {
@@ -231,9 +251,13 @@ class McpReferences(
         return try { nodes.toList().filter(RDFNode::isURIResource).map { it.asResource().uri } } finally { nodes.close() }
     }
 
-    private fun unresolved(ref: Reference, candidates: Iterable<String>): UnresolvedReference = UnresolvedReference(
-        ref.field, ref.original, closestCanonicalValues(McpAliases.compact(ref.expanded), candidates.map(McpAliases::compact))
-    )
+    private fun unresolved(
+        ref: Reference,
+        candidates: Iterable<String>,
+        names: Map<String, Iterable<String>>? = null,
+    ): UnresolvedReference = UnresolvedReference(ref.field, ref.original, closestCanonicalValues(
+        McpAliases.compact(ref.expanded), candidates.map(McpAliases::compact), names?.mapKeys { McpAliases.compact(it.key) }
+    ))
 
     private fun kind(field: String) = field.substringAfterLast('.').substringBefore('[')
 

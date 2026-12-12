@@ -39,7 +39,8 @@ class CityService(private val repository: CityRepository) {
         }
 
     private fun unresolvedBuilding(value: String, references: List<BuildingReference>) =
-        UnresolvedReference("building", value, closestCanonicalValues(value, references.map { it.id }))
+        UnresolvedReference("building", value, closestCanonicalValues(value, references.map { it.id },
+            references.associate { it.id to listOf(it.name) }))
 
     fun resource(uri: String): CityResourceDetail {
         val parsed = runCatching { URI(uri) }.getOrNull()

@@ -23,13 +23,31 @@ class UnresolvedReferenceAdvice {
         ResponseEntity.status(error.statusCode).body(mapOf("message" to error.reason))
 }
 
-internal fun closestCanonicalValues(value: String, candidates: Iterable<String>): List<String> {
+internal fun closestCanonicalValues(
+    value: String,
+    candidates: Iterable<String>,
+    names: Map<String, Iterable<String>>? = null,
+): List<String> {
     val input = normalizeReference(value)
+    val inputName = normalizeSearchText(value)
     return candidates.asSequence().distinct().map { candidate ->
         val normalized = normalizeReference(candidate)
-        Triple(candidate, input.isNotEmpty() && normalized.isNotEmpty() &&
-            (normalized.contains(input) || input.contains(normalized)), editDistance(input, normalized))
-    }.sortedWith(compareByDescending<Triple<String, Boolean, Int>> { it.second }
+        val rank = if (names == null) {
+            val contains = input.isNotEmpty() && normalized.isNotEmpty() &&
+                (normalized.contains(input) || input.contains(normalized))
+            if (contains) 0 else 1
+        } else {
+            names[candidate]?.minOfOrNull { name ->
+                val normalizedName = normalizeSearchText(name)
+                when {
+                    inputName.isNotEmpty() && normalizedName == inputName -> 0
+                    inputName.isNotEmpty() && inputName in normalizedName -> 1
+                    else -> 2
+                }
+            } ?: 2
+        }
+        Triple(candidate, rank, editDistance(input, normalized))
+    }.sortedWith(compareBy<Triple<String, Int, Int>> { it.second }
         .thenBy { it.third }.thenBy { it.first })
         .take(3).map { it.first }.toList()
 }
