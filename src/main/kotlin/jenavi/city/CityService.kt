@@ -12,6 +12,7 @@ import java.net.URI
 class CityService(private val repository: CityRepository) {
     fun catalog() = CityCatalog(repository.readBuildings().map { detail(it).summary() })
     internal fun details(): List<BuildingDetail> = repository.readBuildings(includeRoomNames = true).map(::detail)
+    internal fun buildingReferences(): List<BuildingReference> = repository.buildingReferences()
     fun building(id: String): BuildingDetail? = repository.readBuildings(id).firstOrNull()?.let(::detail)
 
     internal fun buildingReference(value: String): UnresolvedReference? {

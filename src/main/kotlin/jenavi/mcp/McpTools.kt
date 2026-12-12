@@ -222,9 +222,9 @@ class McpTools(
             "or building (building and its exterior boundary surfaces). Use IDs from find_entities or describe_entity. " +
             "Without geometryId, returns surface IDs. Pass one returned ID as geometryId to page its complete polygon rings, including holes. " +
             "When asked for the next page, pass nextCursor as cursor with the same entityId or building and geometryId. A null nextCursor marks the end. " +
-            "Use mode=measure to compare area and volume of many entities in one call, for example all buildings from find_entities type=building. " +
+            "Use mode=measure to compare measurements for multiple entities in one call. " +
             "Pass entityIds for a batch: CityModel IDs use building exterior surfaces; other IDs use direct geometry. " +
-            "Area is in square metres; volume is in cubic metres and null unless the geometry forms a consistently oriented closed shell. " +
+            "Area is the total surface area in square metres, summed over all polygons of the selected geometry with holes subtracted and Z used where present. It does not measure floor area. Volume is in cubic metres and null unless the geometry forms a consistently oriented closed shell. " +
             "Stored Dimensions.Area and Dimensions.Volume attributes are labelled stored values; missing stored units remain unknown. " +
             "Measure mode returns all selected entities and does not paginate.",
             mapOf("building" to string("Canonical building dataset ID, name, CityGML model ID or IndoorGML ID (case-insensitive)"),

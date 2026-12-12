@@ -181,12 +181,20 @@ class ProximityServiceTest {
     }
 
     @Test fun `building resolves geometry through building parts and boundary surfaces`() = fixture { model, service ->
+        val city = "https://example.org/lab_pre#model"
+        val core = CityRepository.CITY_CORE
+        val group = jenavi.city.CityBuildingParts.GROUP
+        model.createResource("https://example.org/indoor/lab/features").addProperty(RDF.type, model.createResource(ig + "IndoorFeatures"))
+        model.createResource(city).addProperty(RDF.type, model.createResource(core + "CityModel"))
+            .addProperty(model.createProperty(core + "CityModel.cityObjectMember"), model.createResource("urn:group"))
+        model.createResource("urn:group").addProperty(model.createProperty(group + "CityObjectGroup.groupMember"), model.createResource("urn:role"))
+        model.createResource("urn:role").addProperty(model.createProperty(group + "Role.groupMember"), model.createResource("urn:building"))
         val building = model.createResource("urn:building").addProperty(RDF.type, model.createResource(bldg + "Building"))
         building.addProperty(model.createProperty(bldg + "AbstractBuilding.consistsOfBuildingPart"), model.createResource("urn:part"))
         model.createResource("urn:part").addProperty(model.createProperty(bldg + "AbstractBuilding.boundedBy"), model.createResource("urn:wall"))
         geometry(model, "urn:wall", "WallSurface", "LINESTRING (10 0, 10 20)")
         val result = service.nearby(ProximityRequest(coordinates = listOf(0.0, 0.0), crs = "EPSG:5186", targetType = "building"))
-        assertEquals("urn:building", result.items.single().id)
+        assertEquals(city, result.items.single().id)
         assertEquals(10.0, result.items.single().distanceMeters, 1e-8)
     }
 

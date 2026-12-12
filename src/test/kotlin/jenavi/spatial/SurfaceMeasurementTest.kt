@@ -1,12 +1,73 @@
 package jenavi.spatial
 
+import jenavi.Ontology
+import jenavi.city.CityBuildingParts
+import jenavi.city.CityRepository
+import jenavi.city.CityService
+import jenavi.sta.StaObservationRdf
+import jenavi.v1.EntityService
+import org.apache.jena.ontology.OntModelSpec
+import org.apache.jena.rdf.model.ModelFactory
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.locationtech.jts.geom.Coordinate
 import org.locationtech.jts.geom.CoordinateFilter
 import org.locationtech.jts.geom.Polygon
+import java.io.StringReader
 
 class SurfaceMeasurementTest {
+    @Test
+    fun `measure uses discovery names and measures exterior geometry through CityModel membership`() {
+        val model = ModelFactory.createOntologyModel(OntModelSpec.OWL_MEM)
+        try {
+            val cityModel = "https://example.org/lab_pre#model"
+            val room = "https://example.org/lab_pre#room"
+            val window = "https://example.org/lab_pre#window"
+            val device = "urn:test:device"
+            model.read(StringReader("""
+                @prefix core: <${CityRepository.CITY_CORE}> .
+                @prefix bldg: <${CityBuildingParts.BLDG}> .
+                @prefix grp: <${CityBuildingParts.GROUP}> .
+                @prefix ig: <${CityRepository.IGML}> .
+                @prefix sta: <${StaObservationRdf.NS}> .
+                @prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+                @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+                @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+                @prefix gml: <http://www.opengis.net/ont/gml#> .
+                <https://example.org/lab/indoor> a ig:IndoorFeatures ; ig:name "Smart_City_Lab" ;
+                    ig:primalSpaceFeatures <urn:test:primal> .
+                <urn:test:primal> ig:cellSpaceMember <urn:test:room-cell> .
+                <urn:test:room-cell> a ig:CellSpace ; ig:name "실내테스트실" ;
+                    ig:externalReference <urn:test:room-reference> .
+                <urn:test:room-reference> ig:uri <$room> .
+                <$cityModel> a core:CityModel ; rdfs:label "P-001" ; core:CityModel.cityObjectMember <urn:test:group> .
+                <urn:test:group> grp:CityObjectGroup.groupMember <urn:test:role> .
+                <urn:test:role> grp:Role.groupMember <urn:test:building> .
+                <urn:test:building> a bldg:Building ; bldg:AbstractBuilding.boundedBy <urn:test:wall> .
+                <urn:test:wall> a bldg:WallSurface ; geo:hasGeometry <urn:test:wall-shape> .
+                <urn:test:wall-shape> a gml:MultiSurface ; geo:asWKT "<EPSG:5186> POLYGON ((0 0, 4 0, 0 4, 0 0))" .
+                <$room> a bldg:Room ; rdfs:label "Room ID" .
+                <$window> a bldg:Window ; rdfs:label "Window ID" ; skos:altLabel "SSW2" .
+                <$device> a sta:Thing ; sta:name "SMARTCITYLAB_LIGHT1" .
+            """.trimIndent()), null, "TURTLE")
+            val ontology = Ontology(model)
+            val cities = CityService(CityRepository(ontology))
+            val discovered = EntityService(ontology, cities).search().items.associate { it.id to it.name }
+
+            val measurements = SurfaceService(ontology, cities)
+                .list(SurfaceRequest(mode = "measure", entityIds = listOf(cityModel, room, window, device)))
+                .items.map { it as EntityMeasurement }.associateBy { it.id }
+            assertEquals(discovered, measurements.mapValues { it.value.name })
+            assertEquals("Smart City Lab", measurements.getValue(cityModel).name)
+            assertEquals(8.0, measurements.getValue(cityModel).area)
+            assertNull(measurements.getValue(cityModel).volume)
+            assertEquals("실내테스트실", measurements.getValue(room).name)
+            assertEquals("SSW2", measurements.getValue(window).name)
+        } finally {
+            model.close()
+        }
+    }
+
     @Test
     fun `six oriented squares enclose a unit cube at projected coordinates`() {
         val faces = transformedCube { point ->

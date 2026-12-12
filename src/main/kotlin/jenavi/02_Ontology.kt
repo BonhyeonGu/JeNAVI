@@ -111,15 +111,20 @@ class Ontology(private var model: OntModel) {
         rdfReloadListeners.forEach { it() }
     }
 
-    private inline fun <T> reloadingRdf(block: () -> T): T {
+    private inline fun <T> changingRdf(block: () -> T): T {
         invalidateRdfCaches()
         return try {
             block()
         } finally {
-            // Discard measurements made from snapshots taken while the reload was in flight.
+            // Discard measurements made from snapshots taken during the write.
             invalidateRdfCaches()
         }
     }
+
+    internal fun <T> writeRdf(block: (OntModel) -> T): T = changingRdf { writeTx(block) }
+
+    internal fun <T> writeRdf(dataset: Dataset, block: () -> T): T =
+        changingRdf { Txn.calculateWrite(dataset) { block() } }
 
     fun <T> readTx(block: (OntModel) -> T): T {
         val ds = tdbDataset
@@ -148,7 +153,7 @@ class Ontology(private var model: OntModel) {
     // ================================================================================================
 
     // 1) readRDF: tx 모델을 받아서 그걸로만 읽기
-    fun readRDF(pathOrDir: String, recursive: Boolean = true): Int = reloadingRdf {
+    fun readRDF(pathOrDir: String, recursive: Boolean = true): Int = changingRdf {
         writeTx { txModel ->
             val f = File(pathOrDir)
             var loaded = 0
@@ -285,9 +290,9 @@ class Ontology(private var model: OntModel) {
         }
     }
 
-    fun truncateTDB(): Long = reloadingRdf {
+    fun truncateTDB(): Long = changingRdf {
         val t0 = System.currentTimeMillis()
-        if (!OntologyProperties.useTDB) return@reloadingRdf 0L
+        if (!OntologyProperties.useTDB) return@changingRdf 0L
         val ds = tdbDataset ?: TDB2Factory.connectDataset(PATH_DIR_TDB)
         try {
             Txn.executeWrite(ds) { ds.asDatasetGraph().clear() }
@@ -303,7 +308,7 @@ class Ontology(private var model: OntModel) {
     }
 
     fun fullResetAndReload(): Long = rwLock.write {
-        reloadingRdf {
+        changingRdf {
             val t0 = System.currentTimeMillis()
 
             if (OntologyProperties.useTDB) {
@@ -540,7 +545,7 @@ class Ontology(private var model: OntModel) {
         sources: List<String> = emptyList(),
         followImports: Boolean = true,
         followNamespaces: Boolean = false
-    ): OntologyLoadSummary = reloadingRdf {
+    ): OntologyLoadSummary = changingRdf {
         val t0 = System.currentTimeMillis()
         writeTx { txModel: OntModel ->
             val c = LoadCounters()

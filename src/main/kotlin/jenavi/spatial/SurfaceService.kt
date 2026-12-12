@@ -7,11 +7,14 @@ import jenavi.Ontology
 import jenavi.city.CityBuildingParts
 import jenavi.city.CityRepository
 import jenavi.city.CityService
+import jenavi.city.cityEntityName
 import jenavi.sta.StaObservationRdf
 import jenavi.v1.EmptyMatchException
 import jenavi.v1.UnresolvedReference
 import jenavi.v1.UnresolvedReferencesException
+import jenavi.v1.catalogSpaces
 import jenavi.v1.closestCanonicalValues
+import jenavi.v1.sensorThingsEntityName
 import org.apache.jena.query.ParameterizedSparqlString
 import org.apache.jena.query.QueryExecution
 import org.apache.jena.rdf.model.Model
@@ -94,6 +97,9 @@ class SurfaceService(private val ontology: Ontology, private val city: CityServi
     private fun measure(request: SurfaceRequest): SurfacePage<EntityMeasurement> {
         val building = request.building?.let { city.resolveBuildingReference(it) }
         val revision = ontology.rdfRevision
+        val buildings = city.details()
+        val buildingNames = buildings.associate { (it.cityModelUri ?: it.indoorUri) to it.name }
+        val roomNames by lazy { catalogSpaces(buildings) }
         return ontology.readTx { graph ->
             val model = graph.baseModel
             val ids = request.entityIds ?: listOfNotNull(request.entityId ?: building?.cityModelUri ?: building?.indoorUri)
@@ -123,7 +129,12 @@ class SurfaceService(private val ontology: Ontology, private val city: CityServi
                     }
                     val result = if (reason == null) SurfaceMeasurement.measure(polygons)
                         else GeometryMeasurement(null, null, false, reason)
-                    EntityMeasurement(id, measurementName(model, id), result.area, result.volume, result.closed,
+                    val entity = model.getResource(id)
+                    val name = buildingNames[id] ?: roomNames[id]?.name ?: if (
+                        entity.hasProperty(RDF.type, model.getResource(StaObservationRdf.NS + "Thing")) ||
+                        entity.hasProperty(RDF.type, model.getResource(StaObservationRdf.NS + "ObservedProperty"))
+                    ) sensorThingsEntityName(entity) else cityEntityName(entity)
+                    EntityMeasurement(id, name, result.area, result.volume, result.closed,
                         result.volumeReason, storedAttributes(model, id)).also { row ->
                         if (ontology.rdfRevision == revision) {
                             measurements[key] = row
@@ -142,14 +153,6 @@ class SurfaceService(private val ontology: Ontology, private val city: CityServi
             SurfacePage(request.building, null, rows.sortedWith(comparator), null, "EPSG:5186", request.entityId,
                 mode = "measure", areaUnit = "m²", volumeUnit = "m³")
         }
-    }
-
-    private fun measurementName(model: Model, id: String): String {
-        val entity = model.getResource(id)
-        for (predicate in listOf(StaObservationRdf.NS + "name", "http://www.w3.org/2000/01/rdf-schema#label", "http://www.w3.org/2004/02/skos/core#altLabel")) {
-            entity.getProperty(model.getProperty(predicate))?.`object`?.takeIf { it.isLiteral }?.asLiteral()?.string?.let { return it }
-        }
-        return entity.localName ?: id
     }
 
     private fun storedAttributes(model: Model, id: String): List<StoredMeasurementAttribute> {

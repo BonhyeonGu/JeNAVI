@@ -4,6 +4,7 @@ import jenavi.Ontology
 import jenavi.city.BuildingDetail
 import jenavi.city.CityOpenings
 import jenavi.city.CityService
+import jenavi.sta.StaObservationRdf
 import org.apache.jena.rdf.model.Model
 import org.apache.jena.rdf.model.RDFNode
 import org.apache.jena.rdf.model.Resource
@@ -76,24 +77,11 @@ class EntityService(
             ?: buildings.firstOrNull { CityOpenings.belongsTo(space, it.cityModelUri) }?.id
 
     internal fun catalogItems(buildings: List<BuildingDetail>): List<EntityItem> {
-        val catalog = buildings.associateBy { it.id }
-        val spaces = buildings.flatMap { data ->
-            val summary = catalog.getValue(data.id)
-            val buildingRef = EntityReference(summary.id, summary.name)
-            data.spaces.filter { it.cityRoomName != null || it.kind == "CellSpace" }
-                .groupBy { it.cityUri ?: it.uri }
-                .map { (uri, cells) ->
-                    val first = cells.first()
-                    val level = data.levels.firstOrNull { it.id == first.levelId }
-                    EntitySpace(uri, first.cityRoomName ?: first.name, buildingRef,
-                        level?.let { EntityReference(it.id, it.label) }, cells.map { it.uri }.sorted())
-                }
-        }.associateBy { it.id }
+        val spaces = catalogSpaces(buildings)
         val items = mutableListOf<EntityItem>()
         buildings.forEach { data ->
-            val summary = catalog.getValue(data.id)
-            items += EntityItem(data.cityModelUri ?: data.indoorUri, summary.name, listOf("building"),
-                building = EntityReference(data.id, summary.name),
+            items += EntityItem(data.cityModelUri ?: data.indoorUri, data.name, listOf("building"),
+                building = EntityReference(data.id, data.name),
                 sources = listOfNotNull(data.cityModelUri, data.indoorUri), aliases = listOf(data.id))
         }
         spaces.values.forEach { space ->
@@ -192,15 +180,32 @@ class EntityService(
     private fun literal(resource: Resource, property: String): String? =
         resource.getProperty(resource.model.createProperty(property))?.`object`?.takeIf { it.isLiteral }?.asLiteral()?.string
 
-    private fun label(resource: Resource) = literal(resource, STA + "name")
-        ?: literal(resource, RDFS.label.uri) ?: resource.uri
+    private fun label(resource: Resource) = sensorThingsEntityName(resource)
 
     private fun reference(resource: Resource) = EntityReference(resource.uri, label(resource))
     private fun bad(message: String): Nothing = throw ResponseStatusException(HttpStatus.BAD_REQUEST, message)
 
     private companion object {
-        const val STA = "https://paper.9bon.org/ontologies/sensorthings/2.0#"
+        const val STA = StaObservationRdf.NS
         const val CITYLINK = "https://paper.9bon.org/ontologies/citylink/1.0#"
         val TYPES = setOf("building", "space", "device", "sensor", "actuator", "metric", "door", "window")
     }
 }
+
+internal fun catalogSpaces(buildings: List<BuildingDetail>): Map<String, EntitySpace> =
+    buildings.flatMap { building ->
+        val buildingRef = EntityReference(building.id, building.name)
+        building.spaces.filter { it.cityRoomName != null || it.kind == "CellSpace" }
+            .groupBy { it.cityUri ?: it.uri }
+            .map { (uri, cells) ->
+                val first = cells.first()
+                val level = building.levels.firstOrNull { it.id == first.levelId }
+                EntitySpace(uri, first.cityRoomName ?: first.name, buildingRef,
+                    level?.let { EntityReference(it.id, it.label) }, cells.map { it.uri }.sorted())
+            }
+    }.associateBy { it.id }
+
+internal fun sensorThingsEntityName(resource: Resource): String =
+    listOf(StaObservationRdf.NS + "name", RDFS.label.uri).firstNotNullOfOrNull { predicate ->
+        resource.getProperty(resource.model.getProperty(predicate))?.`object`?.takeIf { it.isLiteral }?.asLiteral()?.string
+    } ?: resource.uri

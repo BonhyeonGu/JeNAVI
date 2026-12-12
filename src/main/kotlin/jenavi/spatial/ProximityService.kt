@@ -4,6 +4,8 @@ import com.fasterxml.jackson.annotation.JsonSetter
 import com.fasterxml.jackson.annotation.Nulls
 import com.fasterxml.jackson.databind.ObjectMapper
 import jenavi.Ontology
+import jenavi.city.CityBuildingParts
+import jenavi.city.CityRepository
 import jenavi.city.CityService
 import jenavi.city.CityOpenings
 import jenavi.city.cityEntityName
@@ -84,11 +86,13 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
             check(!request.crs.isNullOrBlank(), "crs is required for coordinates")
             SpatialGeometry.point(it, request.crs!!) ?: bad("Unsupported CRS or invalid coordinates")
         }
-        val stem = request.building?.let {
-            CityOpenings.modelStem(city.resolveBuildingReference(it).cityModelUri)
-        }
+        val scope = request.building?.let { city.resolveBuildingReference(it) }
+        val stem = CityOpenings.modelStem(scope?.cityModelUri)
+        val buildings = if (type == "building" || references.isNotEmpty()) city.buildingReferences()
+            .mapNotNull { building -> building.cityModelUri?.let { it to building.name } }.toMap() else emptyMap()
         return ontology.readTx { ontologyModel ->
             val model = ontologyModel.baseModel
+            fun name(id: String) = buildings[id] ?: cityEntityName(model.getResource(id))
             val unresolved = references.filter { !model.containsResource(model.getResource(it.second)) }
                 .map { (field, id) -> UnresolvedReference(field, id, emptyList()) }
             if (unresolved.isNotEmpty()) throw UnresolvedReferencesException(unresolved)
@@ -97,6 +101,7 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
                 val inScope = when {
                     request.building == null -> true
                     stem == null -> false
+                    id == scope?.cityModelUri -> true
                     id.startsWith(stem) -> true
                     else -> model.listObjectsOfProperty(model.getResource(id),
                         model.getProperty("https://paper.9bon.org/ontologies/citylink/1.0#locatedInCityObject"))
@@ -107,7 +112,11 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
                     skipped += SkippedGeometry("targetIds[$index]", id, "Target is outside the requested building scope.")
                     null
                 }
-            }?.distinct() ?: if (request.building != null && stem == null) emptyList() else candidates(model, type!!, stem)
+            }?.distinct() ?: when {
+                scope != null && stem == null -> emptyList()
+                type == "building" -> buildings.keys.filter { scope == null || it == scope.cityModelUri }.sorted()
+                else -> candidates(model, type!!, stem)
+            }
             var truncated = candidates.size > CANDIDATE_LIMIT
             val excludedTargets = mutableSetOf<String>()
             val cache = mutableMapOf<String, List<Shape>>()
@@ -115,7 +124,7 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
             fun load(id: String): List<Shape> = cache.getOrPut(id) {
                 val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
                 if (remainingMs <= 0) throw QueryCancelledException()
-                shapes(model, id, remainingMs)
+                shapes(model, id, remainingMs, id in buildings)
             }
             val origins = mutableListOf<ProximityOrigin>()
             val rows = mutableListOf<NearbyPair>()
@@ -166,13 +175,13 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
                         val nearest = usable.minBy { it.second }
                         val targetCenter = SpatialGeometry.center(GeometryFactory().buildGeometry(usable.map { it.first.geometry }), dimensions)!!
                         val centerDistance = SpatialGeometry.distance(originPoint, SpatialGeometry.geometry(targetCenter), dimensions)!!
-                        collected += NearbyEntity(id, name(model, id), nearest.second, listOf(nearest.first.source),
+                        collected += NearbyEntity(id, name(id), nearest.second, listOf(nearest.first.source),
                             coordinateList(targetCenter, dimensions), centerDistance)
                     }
                     val sorted = collected.sortedWith(compareBy<NearbyEntity> { it.distanceMeters }.thenBy { it.centerDistance }.thenBy { it.id })
                     if (request.originIds == null) items = sorted.take(limit)
                     else sorted.firstOrNull()?.let { target ->
-                        rows += NearbyPair(NearbyReference(originId!!, name(model, originId)),
+                        rows += NearbyPair(NearbyReference(originId!!, name(originId)),
                             NearbyReference(target.id, target.name), target.distanceMeters, target.centerDistance)
                     }
                     if (System.nanoTime() >= deadline) { truncated = true; break }
@@ -209,12 +218,18 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
     }
 
     private data class Shape(val source: String, val geometry: Geometry, val entity: String)
-    private fun shapes(model: Model, id: String, timeoutMs: Long = 3000): List<Shape> {
+    private fun shapes(model: Model, id: String, timeoutMs: Long, cityModel: Boolean): List<Shape> {
         // IndoorGML externalReference/uri may be a literal; STR/IRI normalizes both encodings.
+        val owners = if (cityModel) """
+            ?origin core:CityModel.cityObjectMember/(grp:CityObjectGroup.groupMember|grp:Role.groupMember)* ?entity .
+            ?entity a bldg:Building .
+        """ else """
+            { BIND(?origin AS ?entity) }
+            UNION { ?origin (ig:duality)?/ig:externalReference/ig:uri ?linked . BIND(IRI(STR(?linked)) AS ?entity) }
+        """
         val query = query("""
             SELECT DISTINCT ?entity ?source ?wkt ?json WHERE {
-              { { BIND(?origin AS ?entity) }
-                UNION { ?origin (ig:duality)?/ig:externalReference/ig:uri ?linked . BIND(IRI(STR(?linked)) AS ?entity) } }
+              { $owners }
               { { ?entity (bldg:AbstractBuilding.consistsOfBuildingPart|bldg:AbstractBuilding.boundedBy)*/geo:hasGeometry ?source . ?source geo:asWKT ?wkt }
                 UNION { ?entity sta:hasLocation ?source . ?source sta:location ?json } }
             } LIMIT 10001
@@ -233,9 +248,9 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
         return if (rows.size > 10000 || rows.any { it == null }) emptyList() else rows.filterNotNull()
     }
 
-    private fun name(model: Model, id: String): String = cityEntityName(model.getResource(id))
-
     private fun query(body: String) = ParameterizedSparqlString("""
+        PREFIX core: <${CityRepository.CITY_CORE}>
+        PREFIX grp: <${CityBuildingParts.GROUP}>
         PREFIX bldg: <$BLDG>
         PREFIX geo: <http://www.opengis.net/ont/geosparql#>
         PREFIX sta: <${StaObservationRdf.NS}>

@@ -493,7 +493,7 @@ class WebController(private val ontology: Ontology, private val staObservations:
             try {
                 FileInputStream(file).use { input ->
                     val t0 = System.currentTimeMillis()
-                    ontology.writeTx { m -> m.read(input, null, format) }
+                    ontology.writeRdf { m -> m.read(input, null, format) }
                     totalParsingTime += (System.currentTimeMillis() - t0)
                 }
                 successCount++
@@ -552,7 +552,7 @@ class WebController(private val ontology: Ontology, private val staObservations:
             try {
                 // 파일 경로로 바로 읽거나, 스트림으로 읽거나 둘 중 택1
                 FileInputStream(file).use { input ->
-                    ontology.writeTx { m -> m.read(input, null, format) }
+                    ontology.writeRdf { m -> m.read(input, null, format) }
                 }
                 successCount++
                 if (deleteAfter) runCatching { file.delete() }
@@ -609,34 +609,32 @@ class WebController(private val ontology: Ontology, private val staObservations:
         if (useTDB) {
             var dataset: org.apache.jena.query.Dataset? = null
             try {
-                dataset = org.apache.jena.tdb2.TDB2Factory.connectDataset("./_TDB")
-                dataset.begin(org.apache.jena.query.ReadWrite.WRITE)
+                val opened = org.apache.jena.tdb2.TDB2Factory.connectDataset("./_TDB")
+                dataset = opened
                 try {
-                    val model = dataset.defaultModel
-                    files?.forEach { file ->
-                        if (!file.isFile) return@forEach
-                        try {
-                            java.io.FileInputStream(file).use { inputStream ->
-                                val t0 = System.currentTimeMillis()
-                                model.read(inputStream, null, format)
-                                totalParsingTime += (System.currentTimeMillis() - t0)
+                    ontology.writeRdf(opened) {
+                        val model = opened.defaultModel
+                        files?.forEach { file ->
+                            if (!file.isFile) return@forEach
+                            try {
+                                java.io.FileInputStream(file).use { inputStream ->
+                                    val t0 = System.currentTimeMillis()
+                                    model.read(inputStream, null, format)
+                                    totalParsingTime += (System.currentTimeMillis() - t0)
+                                }
+                                successCount++
+                            } catch (e: org.apache.jena.riot.RiotException) {
+                                logger.error("RiotException => $dir/${file.name}")
+                                failureCount++
+                            } catch (e: Exception) {
+                                logger.error("Unexpected exception => ${e.message}")
+                                failureCount++
                             }
-                            successCount++
-                        } catch (e: org.apache.jena.riot.RiotException) {
-                            logger.error("RiotException => $dir/${file.name}")
-                            failureCount++
-                        } catch (e: Exception) {
-                            logger.error("Unexpected exception => ${e.message}")
-                            failureCount++
                         }
                     }
-                    dataset.commit()
                 } catch (e: Exception) {
                     logger.error("Transaction failed: ${e.message}")
-                    dataset.abort()
                     failureCount = files?.size ?: 0
-                } finally {
-                    dataset.end()
                 }
             } finally {
                 try {
@@ -651,7 +649,7 @@ class WebController(private val ontology: Ontology, private val staObservations:
                 try {
                     java.io.FileInputStream(file).use { inputStream ->
                         val t0 = System.currentTimeMillis()
-                        ontology.writeTx { m -> m.read(inputStream, null, format) }
+                        ontology.writeRdf { m -> m.read(inputStream, null, format) }
                         totalParsingTime += (System.currentTimeMillis() - t0)
                     }
                     successCount++
@@ -727,7 +725,7 @@ class WebController(private val ontology: Ontology, private val staObservations:
                 val t0 = System.currentTimeMillis()
                 file.inputStream.use { input ->
                     // OntModel.read(...) 사용으로 OntModel 미사용 경고 제거
-                    ontology.writeTx { txOnt -> txOnt.read(input, null, lang) }
+                    ontology.writeRdf { txOnt -> txOnt.read(input, null, lang) }
                 }
                 totalParsingTime += (System.currentTimeMillis() - t0)
                 successCount++

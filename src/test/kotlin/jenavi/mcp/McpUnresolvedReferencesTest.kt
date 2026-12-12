@@ -206,7 +206,7 @@ class McpUnresolvedReferencesTest {
             assertFalse(latest.has("status"), building)
             val nearby = payload("find_nearby", scope + mapOf("coordinates" to listOf(200000.0, 500000.0),
                 "crs" to "EPSG:5186", "targetType" to "building"))
-            assertEquals("$cityModelId#building", nearby.at("/items/0/id").asText(), building)
+            assertEquals(cityModelId, nearby.at("/items/0/id").asText(), building)
             val surfaces = payload("list_surfaces", scope)
             assertEquals("$cityModelId#surface", surfaces.at("/items/0/id").asText(), building)
             val route = payload("plan_route", scope + mapOf("from" to room, "to" to room))
@@ -400,6 +400,35 @@ class McpUnresolvedReferencesTest {
         assertEquals("No rankable observations have an observed or installed space", unplaced.path("reason").asText())
         assertTrue(unplaced.path("groups").isEmpty)
         assertEquals(listOf("Temperature sensor"), unplaced.path("unplaced").map { it.asText() })
+    }
+
+    @Test
+    fun `nearby building IDs round trip through discovery inspection surfaces and proximity`() {
+        val window = "$cityModelId#GML_window"
+        model.read(StringReader("""
+            @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+            <$city#GML_window> a <${CityBuildingParts.BLDG}Window> ; geo:hasGeometry <urn:windowGeometry> .
+            <urn:windowGeometry> geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/5186> POINT (200013 500000)" .
+            <$city> <http://www.w3.org/2000/01/rdf-schema#label> "P-001" .
+        """.trimIndent()), null, "TURTLE")
+        val nearby = payload("find_nearby", mapOf("originId" to window, "targetType" to "building"))
+        val id = nearby.at("/items/0/id").asText()
+        assertEquals(cityModelId, id)
+        assertEquals(buildingName, nearby.at("/items/0/name").asText())
+        assertEquals(id, payload("find_entities", mapOf("type" to "building", "id" to id)).at("/items/0/id").asText())
+        assertEquals(id, payload("describe_entity", mapOf("id" to id)).path("id").asText())
+        assertEquals("$cityModelId#surface", payload("list_surfaces", mapOf("building" to id)).at("/items/0/id").asText())
+        val measured = payload("list_surfaces", mapOf("mode" to "measure", "entityIds" to listOf(id))).at("/items/0")
+        assertEquals(id, measured.path("id").asText())
+        assertEquals(buildingName, measured.path("name").asText())
+        assertEquals(50.0, measured.path("area").asDouble())
+        val reverse = payload("find_nearby", mapOf("originId" to id, "targetIds" to listOf(window)))
+        assertEquals(3.0, reverse.at("/items/0/distanceMeters").asDouble())
+        val batch = payload("find_nearby", mapOf("originIds" to listOf(id, window), "targetIds" to listOf(window, id), "building" to id))
+        assertEquals(setOf(id to window, window to id), batch.path("rows").map {
+            it.at("/origin/id").asText() to it.at("/target/id").asText()
+        }.toSet())
+        assertEquals("unresolved", payload("list_surfaces", mapOf("building" to "$cityModelId#building")).path("status").asText())
     }
 
     @Test

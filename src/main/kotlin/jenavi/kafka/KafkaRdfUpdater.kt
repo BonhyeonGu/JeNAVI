@@ -3,7 +3,6 @@ package jenavi
 import jenavi.kafka.KafkaConsumerState
 import jenavi.kafka.KafkaUpdateCounter
 import jenavi.websocket.OntologyWebSocketHandler
-import org.apache.jena.query.ReadWrite
 import org.apache.jena.riot.RiotException
 import org.apache.jena.tdb2.TDB2Factory
 import org.apache.kafka.clients.consumer.ConsumerConfig
@@ -59,32 +58,29 @@ class KafkaRdfUpdater(
                         val records = consumer.poll(Duration.ofMillis(500))
                         if (records.isEmpty) continue
 
-                        dataset.begin(ReadWrite.WRITE)
                         try {
-                            val model = dataset.defaultModel
-                            for (record in records) {
-                                if (!consumerState.isActive()) continue
-                                val xml = record.value()
+                            ontology.writeRdf(dataset) {
+                                val model = dataset.defaultModel
+                                for (record in records) {
+                                    if (!consumerState.isActive()) continue
+                                    val xml = record.value()
 
-                                val start = System.currentTimeMillis()
-                                xml.byteInputStream().use { input ->
-                                    model.read(input, null, "RDF/XML")
+                                    val start = System.currentTimeMillis()
+                                    xml.byteInputStream().use { input ->
+                                        model.read(input, null, "RDF/XML")
+                                    }
+                                    val elapsed = System.currentTimeMillis() - start
+
+                                    // 브로드캐스트 + 카운터
+                                    val id = idRegex.find(xml)?.groupValues?.get(1) ?: "unknown"
+                                    val ts = tsRegex.find(xml)?.groupValues?.get(1) ?: "unknown"
+                                    val json = """{"id":"$id","timestamp":"$ts","readTimeMs":$elapsed}"""
+                                    webSocketHandler.broadcast(json)
+                                    runCatching { updateCounter.increment() }
                                 }
-                                val elapsed = System.currentTimeMillis() - start
-
-                                // 브로드캐스트 + 카운터
-                                val id = idRegex.find(xml)?.groupValues?.get(1) ?: "unknown"
-                                val ts = tsRegex.find(xml)?.groupValues?.get(1) ?: "unknown"
-                                val json = """{"id":"$id","timestamp":"$ts","readTimeMs":$elapsed}"""
-                                webSocketHandler.broadcast(json)
-                                runCatching { updateCounter.increment() }
                             }
-                            dataset.commit()
                         } catch (e: Exception) {
                             logger.warn("TDB update failed, rolling back", e)
-                            runCatching { dataset.abort() }
-                        } finally {
-                            dataset.end()
                         }
                     }
                 } finally {
@@ -102,9 +98,7 @@ class KafkaRdfUpdater(
 
                         try {
                             val start = System.currentTimeMillis()
-                            // writeTx가 ReentrantReadWriteLock의 write 락을 잡고,
-                            // 재초기화 후에도 최신 model에 반영한다. (query readTx와의 레이스 제거)
-                            ontology.writeTx { m ->
+                            ontology.writeRdf { m ->
                                 xml.byteInputStream().use { input ->
                                     m.read(input, null, "RDF/XML")
                                 }

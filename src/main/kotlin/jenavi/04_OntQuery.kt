@@ -130,7 +130,7 @@ class OntQuery(
         val upd = try { UpdateFactory.create(queryStr) } catch (_: Exception) { null }
             ?: throw IllegalArgumentException("Unrecognized SPARQL string")
 
-        return Txn.calculateWrite(dataset) {
+        return ontology.writeRdf(dataset) {
             updateExec(upd, dataset)
         }
     }
@@ -157,7 +157,7 @@ class OntQuery(
         val upd = try { UpdateFactory.create(queryStr) } catch (_: Exception) { null }
             ?: throw IllegalArgumentException("Unrecognized SPARQL string")
 
-        return ontology.writeTx { txModel ->
+        return ontology.writeRdf { txModel ->
             updateExecMem(upd, txModel)
         }
     }
@@ -344,13 +344,9 @@ class OntQuery(
     }
 
     private fun updateExec(updateRequest: UpdateRequest, dataset: Dataset): TimedResult {
-        val millis = Txn.calculateWrite(dataset) {
-            val start = System.currentTimeMillis()
-            UpdateAction.execute(updateRequest, dataset)
-            val end = System.currentTimeMillis()
-            end - start
-        }
-        return TimedResult(millis, QueryResult.UpdateAck)
+        val start = System.currentTimeMillis()
+        UpdateAction.execute(updateRequest, dataset)
+        return TimedResult(System.currentTimeMillis() - start, QueryResult.UpdateAck)
     }
 
     // =============================================================================================
