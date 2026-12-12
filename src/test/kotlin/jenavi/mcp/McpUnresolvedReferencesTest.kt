@@ -110,6 +110,77 @@ class McpUnresolvedReferencesTest {
     fun closeDataset() = dataset.close()
 
     @Test
+    fun `search reports the total when the offset is past the last opening`() {
+        addOpenings()
+
+        val page = payload("find_entities", mapOf("type" to "window", "building" to datasetId, "offset" to 100))
+
+        assertEquals(12, page.path("total").asInt())
+        assertTrue(page.path("items").isEmpty)
+        assertNotEquals("empty", page.path("status").asText())
+        val reason = page.path("reason").asText()
+        assertTrue(reason.contains("offset", ignoreCase = true), reason)
+        assertTrue(reason.contains("12"), reason)
+    }
+
+    @Test
+    fun `room opening search explains missing IndoorGML links and points to nearby geometry`() {
+        addOpenings()
+        addRoomAlias()
+
+        for ((type, linked, total) in listOf(Triple("window", 2, 12), Triple("door", 1, 2))) {
+            val missed = payload("find_entities", mapOf("type" to type, "space" to roomAlias))
+            assertEquals(0, missed.path("total").asInt(-1))
+            assertNotEquals("empty", missed.path("status").asText())
+            val hint = missed.path("hint").asText()
+            for (text in listOf("IndoorGML", "$linked of $total", "find_nearby", "originId=$room", "targetType=$type")) {
+                assertTrue(hint.contains(text), hint)
+            }
+            val linkedRoom = payload("find_entities", mapOf("type" to type, "space" to "$cityModelId#other-room"))
+            assertEquals(linked, linkedRoom.path("total").asInt(-1))
+            assertFalse(linkedRoom.has("hint"))
+        }
+
+        val nearby = payload("find_nearby", mapOf("originId" to room, "targetType" to "window", "limit" to 1))
+        assertEquals("$cityModelId#window-3", nearby.at("/items/0/id").asText())
+        assertEquals(0.45, nearby.at("/items/0/distanceMeters").asDouble(), 1e-8)
+
+        val summary = payload("describe_entity", mapOf("id" to "$cityModelId#other-room"))
+        assertEquals("$cityModelId#door-1", summary.at("/doors/0/id").asText())
+        assertEquals(1, summary.path("doors").size())
+        assertFalse(summary.has("windows"))
+        val note = summary.path("openingNote").asText()
+        for (text in listOf("IndoorGML", "find_nearby", "window", "unlinked door")) {
+            assertTrue(note.contains(text), note)
+        }
+    }
+
+    @Test
+    fun `observation series without samples keeps its continuation`() {
+        Mockito.doReturn(now.minusSeconds(62_000)).`when`(sta).historyStart()
+        val archive = ModelFactory.createDefaultModel()
+        archive.read(StringReader("""
+            @prefix sta: <${StaObservationRdf.NS}> .
+            <urn:test:later-sample> a sta:Observation ; sta:datastream <$stream> ; sta:result "21.0" ;
+                sta:phenomenonTime [ sta:inXSDDateTime "${now.minusSeconds(10)}"^^<http://www.w3.org/2001/XMLSchema#dateTime> ] .
+        """.trimIndent()), null, "TURTLE")
+        dataset.addNamedModel("urn:jenavi:archive", archive)
+        val arguments = mapOf("thing" to thing, "from" to now.minusSeconds(61_000).toString(), "to" to now.toString())
+
+        val first = payload("get_observation_series", arguments)
+        assertEquals(0, first.at("/items/0/sampleCount").asInt(-1))
+        assertFalse(first.path("truncated").asBoolean())
+        assertTrue(first.hasNonNull("nextFrom"))
+        assertEquals(first.path("nextFrom"), first.at("/reuseHint/nextArguments/pageFrom"))
+        assertNotEquals("empty", first.path("status").asText())
+
+        val next = payload("get_observation_series", arguments + ("pageFrom" to first.path("nextFrom").asText()))
+        assertEquals(1, next.at("/items/0/sampleCount").asInt(-1))
+        assertEquals(21.0, next.at("/items/0/samples/0/value").asDouble())
+        assertFalse(next.hasNonNull("nextFrom"))
+    }
+
+    @Test
     fun `noncanonical building identifier returns a normal unresolved reference with the dataset suggestion`() {
         val given = "citygml:$datasetId"
         val result = call("find_entities", mapOf("building" to given, "type" to "actuator"))
@@ -498,6 +569,29 @@ class McpUnresolvedReferencesTest {
     }
 
     @Test
+    fun `nearby reports missing origins and out of scope targets as different empty causes`() {
+        val building = "$cityModelId#building"
+        val missingOrigin = payload("find_nearby", mapOf("originIds" to listOf(room), "targetIds" to listOf(building)))
+        val originReason = "No origin has usable geometry for the requested dimensions."
+        assertEquals("empty", missingOrigin.path("status").asText())
+        assertEquals(1, missingOrigin.path("candidateCount").asInt())
+        assertEquals(originReason, missingOrigin.path("reason").asText())
+        assertTrue(missingOrigin.path("warnings").any { it.asText() == originReason })
+
+        val outsideWindow = "citygml:other_pre#window"
+        model.read(StringReader("<${McpAliases.expand(outsideWindow)}> a <${CityBuildingParts.BLDG}Window> ."), null, "TURTLE")
+        val excluded = payload("find_nearby", mapOf("originId" to building, "targetIds" to listOf(outsideWindow), "building" to datasetId))
+        val scopeReason = "No target candidates matched the requested scope."
+        assertEquals("empty", excluded.path("status").asText())
+        assertEquals(0, excluded.path("candidateCount").asInt(-1))
+        assertEquals("targetIds[0]", excluded.at("/skipped/0/field").asText())
+        assertEquals(outsideWindow, excluded.at("/skipped/0/id").asText())
+        assertEquals("Target is outside the requested building scope.", excluded.at("/skipped/0/reason").asText())
+        assertEquals(scopeReason, excluded.path("reason").asText())
+        assertTrue(excluded.path("warnings").any { it.asText() == scopeReason })
+    }
+
+    @Test
     fun `nearby rejects conflicting and out of bounds arrays`() {
         val valid = mapOf("originIds" to listOf(room), "targetIds" to listOf("$cityModelId#building"))
         val invalid = listOf(
@@ -766,6 +860,39 @@ class McpUnresolvedReferencesTest {
             <urn:test:primal> ig:cellSpaceMember <$cell> .
             <$cell> a ig:CellSpace ; ig:name "모니터룸1" ; ig:externalReference <urn:test:alias-reference> .
             <urn:test:alias-reference> ig:uri <$city#room> .
+        """.trimIndent()), null, "TURTLE")
+    }
+
+    private fun addOpenings() {
+        val links = listOf("window-1", "window-2", "door-1")
+        val windows = (1..12).joinToString("\n") { "<$city#window-$it> a bldg:Window ." }
+        val boundaries = links.joinToString("\n") { opening ->
+            """
+            <urn:test:boundary:$opening> a ig:ConnectionBoundary ; ig:externalReference [ ig:uri "$city#$opening" ] ;
+                ig:duality <urn:test:transition:$opening> .
+            <urn:test:transition:$opening> a ig:Transition ; ig:connects <urn:test:other-room-state> .
+            """.trimIndent()
+        }
+        model.read(StringReader("""
+            @prefix ig: <${CityRepository.IGML}> .
+            @prefix bldg: <${CityBuildingParts.BLDG}> .
+            @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+            <urn:test:primal> ig:cellSpaceMember <urn:test:other-room-cell> .
+            <urn:test:other-room-cell> a ig:CellSpace ; ig:name "복도" ;
+                ig:externalReference <urn:test:other-room-reference> ; ig:duality <urn:test:other-room-state> .
+            <urn:test:other-room-reference> ig:uri <$city#other-room> .
+            <urn:test:other-room-state> a ig:State .
+            <$city#other-room> a bldg:Room .
+            $windows
+            <$city#door-1> a bldg:Door .
+            <$city#door-2> a bldg:Door .
+            $boundaries
+            <$city#room> geo:hasGeometry <urn:test:test-room-polygon> .
+            <urn:test:test-room-polygon> geo:asWKT
+                "<http://www.opengis.net/def/crs/EPSG/0/5186> POLYGON ((200000 500000, 200010 500000, 200010 500010, 200000 500010, 200000 500000))" .
+            <$city#window-3> geo:hasGeometry <urn:test:unlinked-window-geometry> .
+            <urn:test:unlinked-window-geometry> geo:asWKT
+                "<http://www.opengis.net/def/crs/EPSG/0/5186> LINESTRING (200001 500010.45, 200002 500010.45)" .
         """.trimIndent()), null, "TURTLE")
     }
 

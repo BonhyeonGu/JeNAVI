@@ -66,6 +66,7 @@ internal class McpEntitySummary(
                         "names" to devices.map { it.name }.distinct().sorted().take(30),
                     ))
                     put("indoorIds", item?.aliases.orEmpty())
+                    put("openingNote", "Only doors linked to this room in IndoorGML are listed. Use find_nearby for windows and unlinked doors.")
                     put("doors", catalog.filter { door ->
                         "door" in door.kinds && door.relatedSpaces.any { it.id == roomId }
                     }.sortedBy { it.name }.map { EntityReference(it.id, it.name) })

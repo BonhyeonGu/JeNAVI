@@ -1,5 +1,6 @@
 package jenavi.v1
 
+import com.fasterxml.jackson.annotation.JsonIgnore
 import com.fasterxml.jackson.annotation.JsonInclude
 
 data class EntityPage(
@@ -7,7 +8,10 @@ data class EntityPage(
     val truncated: Boolean,
     @get:JsonInclude(JsonInclude.Include.NON_NULL)
     val hints: EntitySearchHints? = null,
+    @get:JsonIgnore val openingCoverage: OpeningCoverage? = null,
 )
+
+data class OpeningCoverage(val linked: Int, val total: Int)
 
 data class EntitySearchHints(val available: List<String>, val metrics: List<String>, val note: String)
 

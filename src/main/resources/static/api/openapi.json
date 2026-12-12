@@ -269,7 +269,7 @@
         "operationId": "findNearby",
         "tags": ["Spatial"],
         "summary": "Find modeled entities by straight-line distance",
-        "description": "Search from originId, originIds or coordinates with a CRS. Use targetType or explicit targetIds, such as one door. Multiple origins return one nearest target per origin. A single origin returns up to limit targets. Distance measures the nearest parts of the two geometries in metres. Equal distances are ordered by centerDistance and then by ID. Entities without usable geometry are listed under skipped. Refer to warnings and truncation before using results as an exhaustive ranking.",
+        "description": "Search from originId, originIds or coordinates with a CRS. Use targetType or explicit targetIds, such as one door. Multiple origins return one nearest target per origin. A single origin returns up to limit targets. Distance measures the nearest parts of the two geometries in metres. Equal distances are ordered by centerDistance and then by ID. The skipped list includes origins and explicit targets found to lack usable geometry, plus explicit targets outside the building scope. Refer to warnings and truncation before using results as an exhaustive ranking.",
         "requestBody": {
           "required": true,
           "content": {

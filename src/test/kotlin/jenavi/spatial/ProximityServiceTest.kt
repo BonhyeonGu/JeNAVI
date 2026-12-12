@@ -237,5 +237,38 @@ class ProximityServiceTest {
         geometry(model, "https://example.org/other_pre#window", "Window", "POINT (1 0)")
         val result = service.nearby(ProximityRequest(coordinates = listOf(0.0, 0.0), crs = "EPSG:5186", targetType = "window", building = "demo"))
         assertEquals("https://example.org/demo_pre#window", result.items.single().id)
+
+        val outside = "https://example.org/other_pre#window"
+        val inside = "https://example.org/demo_pre#window"
+        val explicit = service.nearby(ProximityRequest(coordinates = listOf(0.0, 0.0), crs = "EPSG:5186",
+            targetIds = listOf(outside, inside, outside), building = "demo"))
+        assertEquals(inside, explicit.items.single().id)
+        assertEquals(1, explicit.candidateCount)
+        assertEquals(0, explicit.excludedCount)
+        assertEquals(listOf("targetIds[0]", "targetIds[2]"), explicit.skipped.map { it.field })
+        assertTrue(explicit.skipped.all { it.id == outside && it.reason == "Target is outside the requested building scope." })
+    }
+
+    @Test fun `empty proximity distinguishes missing origin geometry from unavailable targets`() = fixture { model, service ->
+        model.createResource("urn:floor").addProperty(RDF.type, model.createResource(bldg + "BuildingPart"))
+        geometry(model, "urn:window", "Window", "LINESTRING (200001 500000, 200002 500000)")
+        val missingOrigin = service.nearby(ProximityRequest(originId = "urn:floor", targetType = "window"))
+        assertEquals("no_results", missingOrigin.status)
+        assertEquals(1, missingOrigin.candidateCount)
+        assertEquals(0, missingOrigin.excludedCount)
+        assertEquals("No origin has usable geometry for the requested dimensions.", missingOrigin.warnings.last())
+
+        val origin = ProximityRequest(coordinates = listOf(200000.0, 500000.0), crs = "EPSG:5186")
+        val noCandidates = service.nearby(origin.copy(targetType = "door"))
+        assertEquals("no_results", noCandidates.status)
+        assertEquals(0, noCandidates.candidateCount)
+        assertEquals("No target candidates matched the requested scope.", noCandidates.warnings.last())
+
+        model.createResource("urn:door").addProperty(RDF.type, model.createResource(bldg + "Door"))
+        val missingTarget = service.nearby(origin.copy(targetType = "door"))
+        assertEquals("no_results", missingTarget.status)
+        assertEquals(1, missingTarget.excludedCount)
+        assertEquals("No eligible target candidate has usable geometry for the requested CRS/dimensions.",
+            missingTarget.warnings.last())
     }
 }

@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.databind.node.TextNode
 import jenavi.spatial.ProximityRequest
 import jenavi.spatial.ProximityService
+import jenavi.spatial.emptyReason
 import jenavi.spatial.SurfaceRequest
 import jenavi.spatial.SurfaceService
 import jenavi.sta.StaObservationService
@@ -78,7 +79,7 @@ class McpTools(
         tool("find_entities", "Find buildings, rooms, doors, windows, sensors, actuators and metrics by name or ID. " +
             "Room names are Korean (모니터룸1). Building, device and metric names are English (SMARTCITYLAB_LIGHT1, CO2, Temperature). " +
             "Translate search words into the matching language before searching. An empty text search suggests available names and metrics. " +
-            "Use type=door or type=window with a space ID to find openings linked to that room. " +
+            "With a space ID, type=door and type=window match only openings linked to that room in IndoorGML. " +
             "With a building, doors and windows include every opening in its CityGML model, including openings without room links, " +
             "using the same candidates and names as find_nearby before geometry filtering and result limits. " +
             "Returns short RDF identifiers such as citygml:…, sta:… and indoorgml:…, plus links to related entities. " +
@@ -96,6 +97,17 @@ class McpTools(
                 args["building"]?.textValue(), args["floor"]?.textValue(), args["space"]?.textValue(),
                 args.path("limit").asInt(50), args.path("offset").asInt(0))
             mapper.valueToTree<ObjectNode>(page).apply {
+                val type = args.path("type").asText()
+                if (page.items.isEmpty() && page.total > 0) {
+                    put("reason", "The offset is past the last item (total=${page.total}).")
+                } else if (page.total == 0 && args.has("space") && (type == "door" || type == "window")) {
+                    val room = McpAliases.compact(args.path("space").asText())
+                    val coverage = page.openingCoverage?.let {
+                        "${it.linked} of ${it.total} ${type}s in this room's building have an IndoorGML room link."
+                    } ?: "The room's building could not be determined."
+                    put("hint", "Only ${type}s linked to this room in IndoorGML match. $coverage " +
+                        "Use find_nearby with originId=$room and targetType=$type to find nearby ${type}s.")
+                }
                 path("items").forEach { item ->
                     (item as ObjectNode).putObject("describe").put("tool", "describe_entity")
                         .putObject("arguments").put("id", item.path("id").asText())
@@ -182,7 +194,8 @@ class McpTools(
             "Ties are ordered by the distance between representative centres (centerDistance in metres), then by ID. " +
             "Supply exactly one of originId, originIds or coordinates with their CRS. " +
             "Compare many origins, for example every light against windows, in one call with originIds. Each origin returns its nearest target. " +
-            "Supply exactly one of targetType or targetIds; use targetIds for a specific target such as one door. Entities without usable geometry are listed under skipped. Use building to narrow the search. " +
+            "Supply exactly one of targetType or targetIds; use targetIds for a specific target such as one door. " +
+            "The skipped list includes origins and explicit targets found to lack usable geometry, plus explicit targets outside the building scope. Use building to narrow the search. " +
             "Results include distance, coordinate reference system, geometry provenance, and excluded or truncated results. Use plan_route for IndoorGML passage routes.",
             mapOf(
                 "originId" to string("Entity ID whose geometry is used for minimum distance. Room CityGML IDs and IndoorGML cell aliases resolve to the same room."),
@@ -199,7 +212,12 @@ class McpTools(
                     "description" to "2 for exact horizontal geometry distance. 3 requires a point origin and stored heights. Defaults to the coordinate count or 2 for entity origins."),
                 "limit" to (integer(1, 50) + ("description" to "Maximum total rows; defaults to the number of originIds, or 5 for one origin"))
             )
-        ) { args -> proximity.nearby(decode(args, ProximityRequest::class.java)) },
+        ) { args ->
+            val response = proximity.nearby(decode(args, ProximityRequest::class.java))
+            mapper.valueToTree<ObjectNode>(response).apply {
+                if (response.status == "no_results") put("status", "empty").put("reason", response.emptyReason())
+            }
+        },
         tool("list_surfaces", "Page through MultiSurface geometry in mode=list (default). Pass exactly one of entityId (direct geometry of any RDF entity, such as a room, wall or window) " +
             "or building (building and its exterior boundary surfaces). Use IDs from find_entities or describe_entity. " +
             "Without geometryId, returns surface IDs. Pass one returned ID as geometryId to page its complete polygon rings, including holes. " +

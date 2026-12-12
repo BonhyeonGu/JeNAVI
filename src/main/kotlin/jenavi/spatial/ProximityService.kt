@@ -44,6 +44,14 @@ data class ProximityResponse(
     val origins: List<ProximityOrigin> = emptyList(),
 )
 
+internal fun ProximityResponse.emptyReason(): String = when {
+    origin.coordinates.isEmpty() && origins.none { it.coordinates.isNotEmpty() } ->
+        "No origin has usable geometry for the requested dimensions."
+    candidateCount == 0 -> "No target candidates matched the requested scope."
+    excludedCount == 0 -> "No target candidates matched the requested scope after excluding the origins."
+    else -> "No eligible target candidate has usable geometry for the requested CRS/dimensions."
+}
+
 /** Reads graph geometry, never dereferences RDF identifiers or infers device heights. */
 @Service
 class ProximityService(private val ontology: Ontology, private val city: CityService, private val mapper: ObjectMapper) {
@@ -84,15 +92,23 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
             val unresolved = references.filter { !model.containsResource(model.getResource(it.second)) }
                 .map { (field, id) -> UnresolvedReference(field, id, emptyList()) }
             if (unresolved.isNotEmpty()) throw UnresolvedReferencesException(unresolved)
-            val candidates = if (request.building != null && stem == null) emptyList() else
-                request.targetIds?.distinct()?.filter { id ->
-                    stem == null || id.startsWith(stem) || model.listObjectsOfProperty(model.getResource(id),
+            val skipped = linkedSetOf<SkippedGeometry>()
+            val candidates = request.targetIds?.mapIndexedNotNull { index, id ->
+                val inScope = when {
+                    request.building == null -> true
+                    stem == null -> false
+                    id.startsWith(stem) -> true
+                    else -> model.listObjectsOfProperty(model.getResource(id),
                         model.getProperty("https://paper.9bon.org/ontologies/citylink/1.0#locatedInCityObject"))
                         .let { nodes -> try { nodes.toList().any { it.isURIResource && it.asResource().uri.startsWith(stem) } }
                             finally { nodes.close() } }
-                } ?: candidates(model, type!!, stem)
+                }
+                if (inScope) id else {
+                    skipped += SkippedGeometry("targetIds[$index]", id, "Target is outside the requested building scope.")
+                    null
+                }
+            }?.distinct() ?: if (request.building != null && stem == null) emptyList() else candidates(model, type!!, stem)
             var truncated = candidates.size > CANDIDATE_LIMIT
-            val skipped = linkedSetOf<SkippedGeometry>()
             val excludedTargets = mutableSetOf<String>()
             val cache = mutableMapOf<String, List<Shape>>()
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
@@ -170,12 +186,13 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
             if (dimensions == 3) warnings += "3D uses stored Z values without vertical datum conversion; missing Z is excluded."
             if (excluded > 0) warnings += "$excluded candidates lacked geometry compatible with the requested CRS/dimensions."
             if (truncated) warnings += "Candidate count or five-second processing budget exceeded; only $examined origin-target pairs examined. Results do not establish the globally nearest object. Narrow building scope."
-            if (items.isEmpty() && ranked.isEmpty()) warnings += "No usable target geometry was found in the examined candidates."
-            ProximityResponse(if (truncated) "partial" else if (items.isEmpty() && ranked.isEmpty()) "no_results" else "ok",
+            val status = if (truncated) "partial" else if (items.isEmpty() && ranked.isEmpty()) "no_results" else "ok"
+            val response = ProximityResponse(status,
                 type, request.building, dimensions,
                 origins.firstOrNull() ?: ProximityOrigin(request.originId, emptyList(), emptyList()),
                 items, minOf(candidates.size, CANDIDATE_LIMIT), excluded, truncated, warnings,
                 rows = ranked, skipped = skipped.toList(), origins = if (request.originIds != null) origins else emptyList())
+            if (status == "no_results") response.copy(warnings = warnings + response.emptyReason()) else response
         }
     }
 

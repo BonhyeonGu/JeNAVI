@@ -2,6 +2,7 @@ package jenavi.v1
 
 import jenavi.Ontology
 import jenavi.city.BuildingDetail
+import jenavi.city.CityOpenings
 import jenavi.city.CityService
 import org.apache.jena.rdf.model.Model
 import org.apache.jena.rdf.model.RDFNode
@@ -60,9 +61,19 @@ class EntityService(
             .sortedWith(compareBy<Pair<EntityItem, Int>> { it.second }.thenBy { it.first.name }.thenBy { it.first.id })
             .map { it.first }.toList()
         val hints = if (query != null && filtered.isEmpty()) emptyMatchHints(items, type, query) else null
+        val coverage = if (filtered.isEmpty() && space != null && (type == "door" || type == "window")) {
+            buildingIdForSpace(buildings, space)?.let { buildingId ->
+                val openings = items.filter { type in it.kinds && it.building?.id == buildingId }
+                OpeningCoverage(openings.count { it.relatedSpaces.isNotEmpty() }, openings.size)
+            }
+        } else null
         return EntityPage(filtered.drop(offset).take(limit), filtered.size, limit, offset,
-            offset.toLong() + limit < filtered.size, hints)
+            offset.toLong() + limit < filtered.size, hints, coverage)
     }
+
+    private fun buildingIdForSpace(buildings: List<BuildingDetail>, space: String): String? =
+        buildings.firstOrNull { building -> building.spaces.any { it.cityUri == space || it.uri == space } }?.id
+            ?: buildings.firstOrNull { CityOpenings.belongsTo(space, it.cityModelUri) }?.id
 
     internal fun catalogItems(buildings: List<BuildingDetail>): List<EntityItem> {
         val catalog = buildings.associateBy { it.id }

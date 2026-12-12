@@ -268,12 +268,11 @@ class McpReferences(
 
 internal fun markEmpty(name: String, result: ObjectNode): ObjectNode {
     val reason = when (name) {
-        "find_entities" -> "No entities matched the search".takeIf { result.path("items").isEmpty }
+        "find_entities" -> "No entities matched the search".takeIf { result.path("total").asInt() == 0 && !result.has("hint") }
         "describe_entity" -> "No attributes matched the request".takeIf {
             result.has("genericAttributes") && !result.has("outgoing") && !result.has("predicates") && result.at("/genericAttributes/items").isEmpty
         }
         "list_surfaces" -> "No surfaces matched the requested scope".takeIf { result.path("items").isEmpty }
-        "find_nearby" -> "No usable target geometry matched the requested scope".takeIf { result.path("status").asText() == "no_results" }
         "plan_route" -> "No route matched the request".takeIf { result.path("candidates").isEmpty }
         "list_room_actuators" -> "No actuators are installed in this space".takeIf { result.path("actuators").isEmpty }
         "get_latest_observations" -> "No latest observations matched the scope".takeIf { result.path("items").none { it.hasNonNull("time") } }
@@ -281,7 +280,7 @@ internal fun markEmpty(name: String, result: ObjectNode): ObjectNode {
             "No rankable observations have an observed or installed space".takeIf { result.path("groups").isEmpty }
         } else "No rankable observations in the requested interval".takeIf { result.path("items").isEmpty }
         "get_observation_series" -> "No observations in the returned interval".takeIf {
-            !result.path("truncated").asBoolean() && result.path("items").none { it.hasNonNull("time") }
+            !result.hasNonNull("nextFrom") && !result.path("truncated").asBoolean() && result.path("items").none { it.hasNonNull("time") }
         }
         "aggregate_observations" -> "No common observation buckets in the requested interval".takeIf {
             result.at("/aggregation/status").asText() == "no_common_buckets"
