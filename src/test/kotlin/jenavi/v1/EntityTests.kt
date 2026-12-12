@@ -1,6 +1,7 @@
 package jenavi.v1
 
 import jenavi.Ontology
+import jenavi.city.CityBuildingParts
 import jenavi.city.CityRepository
 import jenavi.city.CityService
 import org.apache.jena.ontology.OntModelSpec
@@ -52,10 +53,75 @@ class EntityTests {
             val ontology = Ontology(model)
             val service = EntityService(ontology, CityService(CityRepository(ontology)))
             val typed = requireNotNull(service.search(q = "ＣＯ₂ｘ", type = "metric", limit = 1).hints)
-            assertEquals(15, typed.available.size)
+            assertEquals(16, typed.available.size)
             assertEquals("CO2", typed.available.first())
             assertEquals(metrics.sorted(), typed.metrics)
-            assertEquals(5, service.search(q = "ＣＯ₂ｘ").hints?.available?.size)
+            assertEquals(16, service.search(q = "ＣＯ₂ｘ").hints?.available?.size)
+        } finally { model.close() }
+    }
+
+    @Test
+    fun `empty search hints keep all twelve lights together with and without an actuator filter`() {
+        val model = ModelFactory.createOntologyModel(OntModelSpec.OWL_MEM)
+        try {
+            val lights = (1..12).map { "SMARTCITYLAB_LIGHT$it" }
+            val actuators = lights + (1..8).map { "LAB_BLIND$it" }
+            val sensors = (1..40).map { "ROOM${it}_IEQ" }
+            (actuators + sensors).forEachIndexed { index, name ->
+                val thing = model.createResource("urn:thing:$index")
+                    .addProperty(RDF.type, model.createResource(sta + "Thing"))
+                    .addProperty(model.createProperty(sta + "name"), name)
+                if (name in actuators) {
+                    model.createResource("urn:capability:$index")
+                        .addProperty(RDF.type, model.createResource(sta + "TaskingCapability"))
+                        .addProperty(model.createProperty(sta + "thing"), thing)
+                }
+            }
+            val ontology = Ontology(model)
+            val service = EntityService(ontology, CityService(CityRepository(ontology)))
+            for (type in listOf(null, "actuator")) {
+                val result = service.search(q = "조명", type = type)
+                assertEquals(0, result.total)
+                val names = requireNotNull(result.hints).available
+                val firstLight = names.indexOf(lights.sorted().first())
+                assertTrue(firstLight >= 0)
+                assertEquals(lights.sorted(), names.drop(firstLight).take(lights.size))
+                assertTrue(names.size <= 50)
+            }
+        } finally { model.close() }
+    }
+
+    @Test
+    fun `untyped empty search suggests every device before closer door and window names`() {
+        val model = ModelFactory.createOntologyModel(OntModelSpec.OWL_MEM)
+        try {
+            val lights = (1..12).map { "SMARTCITYLAB_LIGHT$it" }
+            val devices = lights + "ROOM1_IEQ"
+            devices.forEachIndexed { index, name ->
+                val thing = model.createResource("urn:thing:$index")
+                    .addProperty(RDF.type, model.createResource(sta + "Thing"))
+                    .addProperty(model.createProperty(sta + "name"), name)
+                val kind = if (name in lights) "TaskingCapability" else "Datastream"
+                model.createResource("urn:$kind:$index")
+                    .addProperty(RDF.type, model.createResource(sta + kind))
+                    .addProperty(model.createProperty(sta + "thing"), thing)
+            }
+            val label = model.createProperty("http://www.w3.org/2004/02/skos/core#altLabel")
+            for (i in 1..40) {
+                for ((kind, suffix) in mapOf("Door" to "문", "Window" to "창")) {
+                    model.createResource("https://example.org/lab_pre#$kind$i")
+                        .addProperty(RDF.type, model.createResource(CityBuildingParts.BLDG + kind))
+                        .addProperty(label, "${i}층 공조실 $suffix")
+                }
+            }
+            val ontology = Ontology(model)
+            val service = EntityService(ontology, CityService(CityRepository(ontology)))
+            val result = service.search(q = "조명")
+            assertEquals(0, result.total)
+            val names = requireNotNull(result.hints).available
+            assertEquals(50, names.size)
+            assertEquals(devices.toSet(), names.take(devices.size).toSet())
+            assertTrue(names.drop(devices.size).all { "공조실" in it })
         } finally { model.close() }
     }
 

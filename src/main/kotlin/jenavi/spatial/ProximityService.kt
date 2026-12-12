@@ -127,6 +127,7 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
                 shapes(model, id, remainingMs, id in buildings)
             }
             val origins = mutableListOf<ProximityOrigin>()
+            var originSourcesTruncated = false
             val rows = mutableListOf<NearbyPair>()
             var items = emptyList<NearbyEntity>()
             var examined = 0
@@ -139,8 +140,10 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
                     check(dimensions != 3 || originGeometry == null || originGeometry.dimension == 0,
                         "dimensions 3 requires a point origin; non-point origin geometry is supported only with dimensions 2")
                     val originPoint = originGeometry?.let { SpatialGeometry.center(it, dimensions) }
+                    val sources = originShapes.map(Shape::source).distinct()
+                    if (sources.size > 5) originSourcesTruncated = true
                     origins += ProximityOrigin(originId, originPoint?.let { coordinateList(it, dimensions) }.orEmpty(),
-                        originShapes.map(Shape::source).distinct().take(5))
+                        sources.take(5))
                     if (originPoint == null) {
                         skipped += SkippedGeometry(if (request.originIds == null) "originId" else "originIds[$index]",
                             originId!!, "Origin has no usable geometry for the requested dimensions")
@@ -190,7 +193,8 @@ class ProximityService(private val ontology: Ontology, private val city: CitySer
             val ranked = rows.sortedWith(compareBy<NearbyPair> { it.distance }.thenBy { it.centerDistance }.thenBy { it.origin.id }.thenBy { it.target.id }).take(limit)
             val excluded = excludedTargets.size
             val warnings = mutableListOf("Distances are geometric, not walkable routes. Stored geometry/location does not establish current device position.")
-            if (request.coordinates == null) warnings += "Representative coordinates are geometry envelope midpoints used only for centre-distance ties, not closest points. Origin provenance lists at most five geometry sources."
+            if (request.coordinates == null) warnings += "Representative coordinates are geometry envelope midpoints used only for centre-distance ties, not closest points."
+            if (originSourcesTruncated) warnings += "Origin provenance lists at most five geometry sources."
             if (stem != null) warnings += "Building scope is its associated CityGML dataset; sensors are scoped by CityLink installation links."
             if (dimensions == 3) warnings += "3D uses stored Z values without vertical datum conversion; missing Z is excluded."
             if (excluded > 0) warnings += "$excluded candidates lacked geometry compatible with the requested CRS/dimensions."

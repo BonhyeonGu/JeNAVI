@@ -114,7 +114,7 @@ class McpTools(
                 }
             }
         },
-        tool("describe_entity", "Inspect an RDF entity by MCP identifier or RDF IRI. The default view=summary returns compact names, attributes, " +
+        tool("describe_entity", "Inspect an RDF entity by MCP identifier or RDF IRI. The default view=summary includes CityGML generic attributes for any entity that has them, with units when stored. It also returns compact names, " +
             "room device counts, doors, and authoritative device Location coordinates where stored. Installed space and observed space are reported separately. " +
             "Door and window summaries use the same display names as find_entities and find_nearby. " +
             "Use view=details for every relation, or view=properties for property names, datatypes and units only. " +
@@ -155,8 +155,9 @@ class McpTools(
         observationTool("rank_observations", "ranking",
             "Rank sensor fields of one metric by their latest value within the last lookbackSeconds. " +
             "For questions such as which room is hottest, use groupBy=space. The groups report the room mean with min/max; limit caps groups. " +
-            "Grouping uses observed space first; basis.installed counts sensors placed by installed space because no observed space was stored. " +
-            "unplaced lists names with neither space. Incompatible units are reported as a conflict, never averaged. " +
+            "Grouping uses observed space first. basis.installed counts fields grouped by installed space when observed space is missing. " +
+            "sensorCount counts distinct devices and sensors lists distinct device names. unplaced lists names with neither space. " +
+            "Different normalized units cause an error within a space when grouped, or across all ranked fields when ungrouped. " +
             "Only fresh numeric values with known units are ranked; excludedFromRanking counts the others. Keep freshness and units in the answer.",
             fieldFilters + mapOf(
                 "groupBy" to choice("space").plus("description" to "Return space groups ranked by mean; without this, rank individual sensor fields"),
@@ -215,6 +216,7 @@ class McpTools(
         ) { args ->
             val response = proximity.nearby(decode(args, ProximityRequest::class.java))
             mapper.valueToTree<ObjectNode>(response).apply {
+                remove("origins")
                 if (response.status == "no_results") put("status", "empty").put("reason", response.emptyReason())
             }
         },

@@ -52,10 +52,13 @@ internal class McpEntitySummary(
                 val description = item?.description ?: literal(resource, STA + "description") ?: literal(resource, RDFS.comment.uri)
                 description?.let { put("description", it) }
 
-                if ("space" in kinds || "Room" in kinds) {
-                    val roomId = item?.id ?: id
+                val isRoom = "space" in kinds || "Room" in kinds
+                val entityId = if (isRoom) item?.id ?: id else id
+                val attributes = attributes(dataset, entityId, includeIris)
+                if (isRoom || attributes.isNotEmpty()) put("attributes", attributes)
+                if (isRoom) {
+                    val roomId = entityId
                     val roomIds = item?.aliases.orEmpty().toSet() + roomId
-                    put("attributes", attributes(dataset, roomId, includeIris))
                     val devices = catalog.filter { device ->
                         "device" in device.kinds && device.installedSpaces.any { it.id in roomIds }
                     }

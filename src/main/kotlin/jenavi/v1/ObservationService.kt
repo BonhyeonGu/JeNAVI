@@ -88,9 +88,7 @@ class ObservationService(
             item(field, reading, rows, request, now, freshnessLimit)
         }
         val rankable = items.filter { it.value is Number && it.freshness == "fresh" && it.unit != null }
-        if (request.mode == "ranking" && rankable.map { it.unit }.distinct().size > 1) {
-            bad("Matching observations use incompatible units. Narrow the metric or device scope.")
-        }
+        if (request.mode == "ranking" && request.groupBy == null) validateRankingUnits(rankable)
         val ordered = if (request.mode == "ranking") {
             val sorted = rankable.sortedWith(compareBy<ObservationItem> { (it.value as Number).toDouble() }.thenBy { it.thing })
             if (request.order == "desc") sorted.reversed() else sorted
@@ -131,17 +129,24 @@ class ObservationService(
                 "Each linked space receives the matching sensor fields. Means are ranked before rounding to two decimal places; min and max retain their precision.")
     }
 
+    private fun validateRankingUnits(items: List<ObservationItem>) {
+        if (items.map { it.unit }.distinct().size > 1) {
+            bad("Matching observations use incompatible units. Narrow the metric or device scope.")
+        }
+    }
+
     private fun rankSpaces(items: List<ObservationItem>, order: String): List<ObservationSpaceGroup> {
         val groups = items.flatMap { item ->
             item.observedSpaces.ifEmpty { item.installedSpaces }.map { space -> space to item }
         }.groupBy { it.first.id }.values.map { members ->
             val readings = members.map { it.second }
+            validateRankingUnits(readings)
             val values = readings.map { (it.value as Number).toDouble() }
             val observed = readings.count { it.observedSpaces.isNotEmpty() }
             val mean = values.fold(BigDecimal.ZERO) { sum, value -> sum + BigDecimal.valueOf(value) }
                 .divide(BigDecimal.valueOf(values.size.toLong()), MathContext.DECIMAL128).toDouble()
-            ObservationSpaceGroup(members.first().first, mean, values.min(), values.max(), readings.size,
-                ObservationSpaceBasis(observed, readings.size - observed), readings.map { it.name }.sorted(), readings.first().unit!!)
+            ObservationSpaceGroup(members.first().first, mean, values.min(), values.max(), readings.distinctBy { it.thing }.size,
+                ObservationSpaceBasis(observed, readings.size - observed), readings.map { it.name }.distinct().sorted(), readings.first().unit!!)
         }
         val comparator = if (order == "desc") compareByDescending<ObservationSpaceGroup> { it.mean }
             else compareBy { it.mean }
@@ -388,17 +393,17 @@ class ObservationService(
         if (value == null || value.isNull) return null
         if (value.isNumber) {
             val number = value.asDouble().takeIf(Double::isFinite) ?: return null
-            return when (unit) { "K" -> number - 273.15; "°F", "[degF]" -> (number - 32) * 5 / 9; else -> number }
+            return when (unit?.trim()) { "K" -> number - 273.15; "°F", "[degF]" -> (number - 32) * 5 / 9; else -> number }
         }
         if (value.isTextual) return value.asText()
         if (value.isBoolean) return value.asBoolean()
         return null
     }
 
-    private fun normalizedUnit(unit: String?): String? = when (unit) {
+    private fun normalizedUnit(unit: String?): String? = when (val symbol = unit?.trim()?.takeIf { it.isNotEmpty() }) {
         "Cel", "°C", "K", "°F", "[degF]" -> "°C"
         "[ppm]", "ppm" -> "ppm"
-        else -> unit
+        else -> symbol
     }
 
     private fun places(subject: Resource, predicate: String): List<ObservationPlace> {

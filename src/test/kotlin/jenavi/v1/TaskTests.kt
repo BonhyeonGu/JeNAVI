@@ -60,6 +60,11 @@ class TaskTests {
             response = "invalid"
             assertThrows(ResponseStatusException::class.java) { client.submit(command) }
             assertEquals(4, count)
+            code = 404
+            val missing = assertThrows(ResponseStatusException::class.java) { client.submit(command) }
+            assertEquals(HttpStatus.NOT_FOUND, missing.statusCode)
+            assertEquals("Capability no longer exists at Plane", missing.reason)
+            assertEquals(5, count)
         } finally { server.stop(0) }
     }
 

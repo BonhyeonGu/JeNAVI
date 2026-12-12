@@ -54,6 +54,21 @@ class ProximityServiceTest {
         assertEquals(listOf("urn:wide-geometry"), result.items.first().geometrySourceIds)
     }
 
+    @Test fun `origin provenance warning appears only after five distinct sources`() = fixture { model, service ->
+        geometry(model, "urn:window", "Window", "POINT (8 0)")
+        val room = model.createResource("urn:room").addProperty(RDF.type, model.createResource(bldg + "Room"))
+        for (i in 1..6) {
+            val source = model.createResource("urn:wall-geometry-$i")
+                .addProperty(model.createProperty(geo + "asWKT"), "<http://www.opengis.net/def/crs/EPSG/0/5186> LINESTRING ($i 0, $i 4)")
+            room.addProperty(model.createProperty(geo + "hasGeometry"), source)
+            if (i >= 5) {
+                val result = service.nearby(ProximityRequest(originId = room.uri, targetType = "window"))
+                assertEquals(5, result.origin.sourceIds.size)
+                assertEquals(i > 5, result.warnings.any { it.contains("Origin provenance") })
+            }
+        }
+    }
+
     @Test fun `long door ranks the light near its end first and distances are symmetric`() = fixture { model, service ->
         val door = "urn:longDoor"
         val nearEnd = "urn:nearEnd"

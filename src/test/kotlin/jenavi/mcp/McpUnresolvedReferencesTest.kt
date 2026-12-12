@@ -490,6 +490,8 @@ class McpUnresolvedReferencesTest {
 
         val result = payload("find_nearby", mapOf("originIds" to listOf(building, room), "targetIds" to listOf(door)))
         val row = result.path("rows").single()
+        assertFalse(result.has("origins"))
+        assertTrue(row.at("/origin/name").asText().isNotBlank())
         assertEquals(building, row.at("/origin/id").asText())
         assertEquals(door, row.at("/target/id").asText())
         assertEquals(kotlin.math.sqrt(0.5), row.path("distance").asDouble(), 1e-8)
@@ -750,6 +752,27 @@ class McpUnresolvedReferencesTest {
 
         assertEquals("urn:test:temperature", discovered.at("/items/0/id").asText())
         assertEquals(20.0, latest.at("/items/0/value").asDouble())
+    }
+
+    @Test
+    fun `window summary includes generic dimensions with units when stored`() {
+        val window = "GML_3lEqUasdb3rAwPgbLelIfb"
+        val core = CityRepository.CITY_CORE
+        model.read(StringReader("""
+            @prefix core: <$core> .
+            @prefix gen: <${core.removeSuffix("core#")}generics#> .
+            @prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+            <$city#$window> a <${CityBuildingParts.BLDG}Window> ; skos:prefLabel "SSW2" ;
+                core:AbstractCityObject.abstractGenericAttribute [
+                    skos:prefLabel "Dimensions.Area" ; gen:MeasureAttribute.value 2.4 ; gen:MeasureAttribute.uom "m²"
+                ], [
+                    skos:prefLabel "Dimensions.Volume" ; gen:DoubleAttribute.value 0.12
+                ] .
+        """.trimIndent()), null, "TURTLE")
+        val result = payload("describe_entity", mapOf("id" to "$cityModelId#$window"))
+        assertEquals(2.4, result.at("/attributes/Dimensions.Area/value").asDouble())
+        assertEquals("m²", result.at("/attributes/Dimensions.Area/unit").asText())
+        assertEquals(0.12, result.at("/attributes/Dimensions.Volume").asDouble())
     }
 
     @Test

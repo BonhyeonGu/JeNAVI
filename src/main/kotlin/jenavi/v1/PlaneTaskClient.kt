@@ -49,7 +49,7 @@ internal class PlaneTaskClient(
         }
         when (response.statusCode()) {
             400, 422 -> throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Plane rejected command parameters against the capability definition")
-            404 -> throw UnresolvedReferencesException(listOf(UnresolvedReference("capabilityId", command.capabilityId.toString(), emptyList())))
+            404 -> throw ResponseStatusException(HttpStatus.NOT_FOUND, "Capability no longer exists at Plane")
             401, 403 -> throw ResponseStatusException(HttpStatus.BAD_GATEWAY, "Plane console credentials lack command permission")
         }
         if (response.statusCode() !in 200..299) unknownOutcome()

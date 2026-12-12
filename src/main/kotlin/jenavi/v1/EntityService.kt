@@ -152,14 +152,40 @@ class EntityService(
         }.minOrNull()
 
     private fun emptyMatchHints(items: List<EntityItem>, type: String?, query: String): EntitySearchHints {
-        fun names(kind: String) = items.asSequence().filter { kind in it.kinds }.map { it.name }.distinct()
-        fun closest(kind: String, limit: Int) = names(kind)
-            .map { name -> name to editDistance(query, normalizeSearchText(name)) }
-            .sortedWith(compareBy<Pair<String, Int>> { it.second }.thenBy { it.first })
-            .take(limit).map { it.first }.toList()
-
-        val available = if (type == null) TYPES.flatMap { closest(it, 5) }.distinct() else closest(type, 15)
-        return EntitySearchHints(available, names("metric").sorted().toList(),
+        fun rankedFamilies(names: Sequence<String>) = names
+            .map { name -> name to normalizeSearchText(name) }
+            .groupBy { (_, normalized) ->
+                normalized.trimEnd(Char::isDigit).ifEmpty { normalized }
+            }
+            .toSortedMap().values
+            .map { family ->
+                // Unrelated short names should not outrank longer families just because of their length.
+                val distance = family.minOf { (_, name) ->
+                    editDistance(query, name).toDouble() / maxOf(query.length, name.length, 1)
+                }
+                family.map { it.first }.sorted() to distance
+            }
+            .sortedWith(compareBy<Pair<List<String>, Double>> { it.second }.thenBy { it.first.size == 1 })
+        val families = if (type == null) {
+            val devices = items.asSequence()
+                .filter { "device" in it.kinds || "sensor" in it.kinds || "actuator" in it.kinds }
+                .map { it.name }.toSet()
+            val others = items.asSequence().map { it.name }.filterNot { it in devices }.distinct()
+            rankedFamilies(devices.asSequence()) + rankedFamilies(others)
+        } else {
+            rankedFamilies(items.asSequence().filter { type in it.kinds }.map { it.name }.distinct())
+        }
+        val available = buildList {
+            for ((family, _) in families) {
+                val remaining = 50 - size
+                if (remaining == 0) break
+                // Keep numbered families together if they fit in the response.
+                if (family.size <= remaining) addAll(family)
+                else if (isEmpty()) addAll(family.take(50))
+            }
+        }
+        val metrics = items.asSequence().filter { "metric" in it.kinds }.map { it.name }.distinct().sorted().toList()
+        return EntitySearchHints(available, metrics,
             "Room names are Korean; building, device and metric names are English.")
     }
 
