@@ -66,6 +66,31 @@ sensors and triangles mark actuators. Selecting a room shows each device's lates
 observation result, units, and phenomenon time or its declared tasking capabilities through
 `GET /api/city/sensors?room=<CityGML URI>`.
 
+The room panel's actuator tab lists each tasking capability with a parameter
+form. Sending asks for confirmation in the browser and posts the command through
+the Command API below. If the server rejects it, the panel shows the reason.
+
+**그래프로 보기** opens a dialog with the selected room's RDF neighbourhood, read
+through `/api/query`. The CityGML room sits in the middle with its building,
+CityObjectGroup role and floor group (orange). IndoorGML cells, states and
+boundaries linked by `citylink:correspondsToCityObject` are on the left
+(purple). STA Things and Features linked by `citylink:locatedInCityObject` and
+`citylink:representsCityObject`, with their Datastreams, Sensors,
+ObservedProperties, Locations, TaskingCapabilities, Actuators and FeatureTypes,
+are on the right (blue). `rdf:type` links lead to class nodes in the top row.
+Nodes show prefixed IRIs and the node's own `sensorthings:name` or `igml:name`.
+When more than four neighbours share one predicate, three are shown and a `+N`
+marker expands the rest. Each Datastream shows its three latest archived
+observations and the stored count, refreshed every 10 seconds while the dialog
+is open. Selecting a node lists its RDF triples (the first 200) and, for STA
+entities, the FROST source JSON from `GET /api/sta2/source?uri=<entity IRI>`.
+That endpoint accepts only canonical IRIs
+(`http://aidtlab.com:49711/FROST-Server/v2.0/<Collection>(<id>)`) of Things,
+Datastreams, Sensors, ObservedProperties, Observations, TaskingCapabilities,
+Actuators, Locations, Features and FeatureTypes. It sends one GET without query
+options to the configured STA endpoint. Other IRIs return 400 and a missing
+entity returns 404.
+
 Jenavi starts STA 2.0 collection in the background by default. Use the Real-time
 tab to pause or resume it, or set `STA2_START_ON_BOOT=false` for manual startup.
 `STA2_HISTORY_FROM` accepts a date in `YYYY-MM-DD` interpreted at midnight in

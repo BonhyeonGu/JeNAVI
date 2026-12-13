@@ -1,5 +1,6 @@
 package jenavi.sta
 
+import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import java.io.IOException
@@ -12,6 +13,13 @@ import java.time.Instant
 import java.util.Base64
 
 class StaAuthenticationException(message: String) : IOException(message)
+
+internal enum class StaSourceCollection {
+    Things, Datastreams, Sensors, ObservedProperties, Observations, TaskingCapabilities, Actuators, Locations, Features,
+    FeatureTypes
+}
+
+internal class StaSourceHttpException(val status: Int) : IOException("FROST returned HTTP $status")
 
 class StaRestClient(
     private val base: URI,
@@ -105,10 +113,7 @@ class StaRestClient(
     fun task(id: Long): JsonNode? {
         require(id >= 0) { "STA IDs must be nonnegative" }
         val uri = URI.create("${base.toASCIIString().trimEnd('/')}/Tasks($id)?\$expand=TaskingCapability(\$select=id)")
-        val request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(20))
-            .header("Accept", "application/json").GET()
-        authorization()?.let { request.header("Authorization", it) }
-        val response = http.send(request.build(), HttpResponse.BodyHandlers.ofString())
+        val response = get(uri)
         when (response.statusCode()) {
             404 -> return null
             401, 403 -> throw StaAuthenticationException("STA read access requires valid credentials and permissions")
@@ -120,6 +125,33 @@ class StaRestClient(
         }
         if (payload == null || !payload.isObject) throw IOException("STA task response must be an object")
         return payload
+    }
+
+    /** Fetch one source entity without expanding or following links. */
+    internal fun source(collection: StaSourceCollection, id: Long): String? {
+        require(id >= 0) { "STA IDs must be nonnegative" }
+        val uri = URI.create("${base.toASCIIString().trimEnd('/')}/$collection($id)")
+        val response = get(uri)
+        val status = response.statusCode()
+        if (status == 404) return null
+        if (status != 200) throw StaSourceHttpException(status)
+        val body = response.body()
+        val payload = try {
+            mapper.readerFor(JsonNode::class.java)
+                .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                .readValue<JsonNode>(body)
+        } catch (_: IOException) {
+            throw IOException("FROST response is invalid JSON")
+        }
+        if (payload == null || !payload.isObject) throw IOException("FROST response must be a JSON object")
+        return body
+    }
+
+    private fun get(uri: URI): HttpResponse<String> {
+        val request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(20))
+            .header("Accept", "application/json").GET()
+        authorization()?.let { request.header("Authorization", it) }
+        return http.send(request.build(), HttpResponse.BodyHandlers.ofString())
     }
 
     private fun collection(path: String, query: String): List<JsonNode> {

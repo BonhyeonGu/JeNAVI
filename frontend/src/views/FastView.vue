@@ -6,11 +6,19 @@ import SpatialPlan from '../components/city/SpatialPlan.vue'
 import ResourceInspector from '../components/city/ResourceInspector.vue'
 import HierarchyTree from '../components/city/HierarchyTree.vue'
 import SensorReadings from '../components/city/SensorReadings.vue'
+import GraphDialog from '../components/graph/GraphDialog.vue'
 
 const buildings = ref<BuildingSummary[]>([]), detail = ref<BuildingDetail | null>(null)
 const loading = ref(true), detailLoading = ref(false), error = ref(''), detailError = ref('')
 const query = ref(''), selectedId = ref(''), level = ref('*')
 const selectedSpace = ref<Space | null>(null), resourceUri = ref(''), connections = ref(false)
+const graphDialog = ref<InstanceType<typeof GraphDialog>>()
+function showRoomGraph(event: MouseEvent) {
+  const space = selectedSpace.value
+  if (space?.cityUri && event.currentTarget instanceof HTMLButtonElement) {
+    graphDialog.value?.open(space.cityUri, space.name, event.currentTarget)
+  }
+}
 const pathsHeading = ref<HTMLElement | null>(null)
 const sensorRooms = ref<Record<string, number>>({})
 const sensorPoints = ref<CitySensorPoint[]>([])
@@ -249,6 +257,8 @@ onUnmounted(() => { detailSequence++; listAbort?.abort(); detailAbort?.abort() }
           <section class="spatial-column" aria-label="선택한 공간 도면">
             <div class="panel-title">
               <div><h2>{{ selectedSpace?.name ?? levelLabel }}</h2><span>{{ selectedSpace ? `${levelLabel} · ` : '' }}{{ visibleSpaces.length }}개 공간</span></div>
+              <button v-if="selectedSpace?.cityUri" type="button" class="graph-link"
+                aria-haspopup="dialog" @click="showRoomGraph">그래프로 보기</button>
               <label class="connection-toggle"><input v-model="connections" type="checkbox" />IndoorGML 모든 경로 표시</label>
             </div>
             <SpatialPlan :spaces="visibleSpaces" :transitions="detail.transitions" :all-floors="planLevel === '*'" :selected="selectedSpace?.uri ?? ''" :preview-uri="previewSpace?.uri" :preview-route="previewPath?.route" :show-connections="connections" :sensor-rooms="sensorRooms" :sensor-points="sensorPoints" @select="selectSpace" />
@@ -262,6 +272,7 @@ onUnmounted(() => { detailSequence++; listAbort?.abort(); detailAbort?.abort() }
         <footer class="workspace-note">층 이름과 소속은 CityGML의 CityObjectGroup 관계를 따릅니다.</footer>
       </template>
     </template>
+    <GraphDialog ref="graphDialog" />
     <dialog ref="resourceDialog" class="resource-dialog" aria-labelledby="resource-dialog-title" @close="inspectedUri = ''">
       <header class="dialog-header">
         <h2 id="resource-dialog-title">{{ inspectedLabel }}</h2>
@@ -345,6 +356,8 @@ h1 { font-size: 28px; font-weight: 500; margin: 10px 0 0; overflow-wrap: anywher
 .panel-title { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; flex-wrap: wrap; margin: 0; padding: 10px 0; }
 .panel-title h2 { font-size: 16px; font-weight: 500; margin: 0 0 7px; line-height: 24px; }
 .panel-title span { display: block; font-size: 12px; line-height: 18px; color: var(--city-muted); }
+.panel-title .graph-link { font: inherit; font-size: 12px; color: var(--city-accent); padding: 4px 0; border: 0; background: transparent; cursor: pointer; }
+.panel-title .graph-link:hover { text-decoration: underline; }
 .workspace :deep(.hierarchy > header),.paths header,.panel-title,.workspace :deep(.readings > header) { min-height: 64px; }
 .workspace :deep(.hierarchy > header) { padding: 10px 10px; }
 .workspace :deep(.hierarchy > header h2) { line-height: 24px; }

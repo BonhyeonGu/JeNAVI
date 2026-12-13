@@ -140,6 +140,14 @@ class StaObservationService(
         val task = StaActuationRdf.task(row, FROST_CANONICAL_BASE)
         return try { readTaskInModel(task, id, mapper) } finally { task.close() }
     }
+
+    internal fun sourceEntity(collection: StaSourceCollection, id: Long): String? {
+        val sourceClient = try { client } catch (_: IllegalArgumentException) {
+            throw StaAuthenticationException("STA source is not configured")
+        }
+        return sourceClient.source(collection, id)
+    }
+
     fun apiStatus() = collection.copy(actuation = actuationSync.toSortedMap(), archiveIntervalSeconds = archiveSamplingInterval(),
         memoryWindowSeconds = MEMORY_WINDOW_SECONDS)
 
