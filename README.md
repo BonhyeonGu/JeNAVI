@@ -255,14 +255,14 @@ same port as Jenavi. The server lists these read-only tools:
 
 | Tool | Use |
 | --- | --- |
-| `find_entities` | Resolve building, room, device or metric names to IDs. |
+| `find_entities` | Resolve building, room, device or metric names to IDs. Use `type=door` or `type=window` to resolve doors or windows. |
 | `describe_entity` | Discover direct RDF properties, links, datatypes and CityGML named attributes for an entity ID. |
 | `get_latest_observations` | Read the latest value and freshness of matching sensor fields. |
-| `rank_observations` | Rank one metric's fresh latest values within `lookbackSeconds`. |
+| `rank_observations` | Rank one metric's fresh latest values within `lookbackSeconds`. Use `groupBy: "space"` to rank rooms by their mean value. |
 | `get_observation_series` | Read archived samples over an interval, with gaps and an optional threshold count. |
 | `aggregate_observations` | Average one metric over sensor groups in common UTC buckets. |
-| `find_nearby` | Find modeled entities near a known entity or explicit coordinates in 2D or 3D. |
-| `list_surfaces` | Page through an entity's directly linked MultiSurfaces using `entityId`, or building exterior surfaces using `building`. Add `geometryId` for complete polygon pages and `cursor` to continue. |
+| `find_nearby` | Find windows, doors, rooms, sensors or buildings by distance between the nearest parts of both geometries. Use `originIds` to compare many origins in one call, with one nearest target per origin. Use `targetIds` to specify targets. You can also supply 2D or 3D `coordinates` with `crs`. |
+| `list_surfaces` | Page through an entity's directly linked MultiSurfaces using `entityId`, or building exterior surfaces using `building`. Add `geometryId` for complete polygon pages and `cursor` to continue. Use `mode: "measure"` with `entityIds` to compare total surface area (m²) and closed-shell volume (m³) for up to 50 entities. |
 | `plan_route` | Compute IndoorGML route candidates, with optional blockage constraints. |
 | `list_room_actuators` | Read installed actuators and their latest command and latest completed command. |
 | `get_task_status` | Read a FROST Task's parameters, processing status and run log by ID. |
@@ -271,6 +271,15 @@ For example, ask the client to find `모니터룸1`, then use the returned space
 ID to fetch CO₂ readings or list the room's latest actuator commands. For a
 route, use the space ID and `building.id` from the entity result. Route
 results are candidates. Task status reports command processing only.
+
+Tools that take building, room, device, metric or geometry references return
+`status: "unresolved"` for unknown IDs or names, with up to three canonical
+suggestions. `status: "empty"`
+means every reference resolved but no data matched. You can use a CityGML
+room ID or any of its IndoorGML cell aliases. Results use the CityGML room ID.
+MCP results omit the legacy `epsg5186` key from Thing properties because those
+coordinates do not give the device position. The RDF data, web UI and REST API
+keep the key.
 
 With the command submission settings above, MCP exposes `submit_task`. Resolve
 the actuator with `find_entities`, pass its `capabilities[].id` as `capability`,
